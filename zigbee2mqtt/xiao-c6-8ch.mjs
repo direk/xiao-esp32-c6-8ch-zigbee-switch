@@ -30,6 +30,102 @@ const fields = [
     ['scene_list', 'sceneList', 15, 0x42, []],
     ['binding_priority', 'bindingPriority', 14, 0x10, ['OFF', 'ON']],
 ];
+const routingAttributes = ['inputSource','inputGesture','inputMode','switchType'];
+const routingKeys = new Set(['input_source','input_gesture','input_mode','switch_type']);
+const configurationWrites = new WeakMap();
+function channelEndpoints(device) {
+    return device?.endpoints?.filter((ep) => ep.ID >= 1 && ep.ID <= 24) ?? [];
+}
+function cached(endpoint, attr) { return endpoint?.getClusterAttributeValue?.(cluster, attr); }
+function effectiveMode(endpoint, device) {
+    const source = cached(endpoint, 'inputSource');
+    const pinMode = source ? cached(device?.getEndpoint?.(source), 'pinMode') : undefined;
+    return pinMode ?? cached(endpoint, 'inputMode');
+}
+function rockerCompatible(endpoint) {
+    const gesture = cached(endpoint, 'inputGesture'), type = cached(endpoint, 'switchType');
+    return (gesture === undefined || gesture === 0) && (type === undefined || type <= 1);
+}
+function canUseRocker(endpoint, device) {
+    const source = cached(endpoint, 'inputSource');
+    return source ? channelEndpoints(device).filter((ep) => cached(ep,'inputSource') === source).every(rockerCompatible) :
+        rockerCompatible(endpoint);
+}
+function pinCanUseRocker(pin, device) {
+    return channelEndpoints(device).filter((ep) => cached(ep,'inputSource') === pin).every(rockerCompatible);
+}
+function fieldValues(key, values, endpoint, device) {
+    if (key === 'input_gesture' && effectiveMode(endpoint,device) === 1) return ['legacy'];
+    if (key === 'switch_type' && effectiveMode(endpoint,device) === 1) return modes.slice(0,2);
+    if (key === 'input_mode' && !canUseRocker(endpoint,device)) return ['push'];
+    return values;
+}
+async function readFresh(endpoint, attributes, meta) {
+    const data = await endpoint.read(cluster, attributes);
+    if (!data || attributes.some((attr) => data[attr] === undefined))
+        throw new Error(`Cannot verify CH${endpoint.ID} configuration: incomplete device response. Run Reconfigure and retry.`);
+    endpoint.saveClusterAttributeKeyValue(cluster, data);
+    updateFieldVisibility(endpoint, data, meta);
+    return data;
+}
+async function validateRouting(device, ep, key, value, meta, pin) {
+    if (!device) throw new Error('Device is required to verify input configuration');
+    const endpoints = new Map(), pins = new Map();
+    // Always use device reads, never MQTT's retained state or potentially stale cached values.
+    for (const endpoint of channelEndpoints(device)) {
+        const data = await readFresh(endpoint, routingAttributes, meta);
+        if (!Number.isInteger(data.inputSource) || data.inputSource < 0 || data.inputSource > 8 ||
+            !Number.isInteger(data.inputGesture) || data.inputGesture < 0 || data.inputGesture > 3 ||
+            ![0,1].includes(data.inputMode) || !Number.isInteger(data.switchType) || data.switchType < 0 || data.switchType >= modes.length)
+            throw new Error(`Cannot verify CH${endpoint.ID} configuration. Run Reconfigure and retry.`);
+        endpoints.set(endpoint.ID, {...data});
+    }
+    for (const source of new Set([...endpoints.values()].map((e)=>e.inputSource).filter(Boolean))) {
+        const data = await readFresh(device.getEndpoint(source), ['pinMode'], meta);
+        if (![0,1].includes(data.pinMode)) throw new Error('Unknown physical pin mode. Run Reconfigure and retry.');
+        pins.set(source,data.pinMode);
+    }
+    if (key === 'input_source' && value && !pins.has(value)) {
+        const data = await readFresh(device.getEndpoint(value), ['pinMode'], meta);
+        if (![0,1].includes(data.pinMode)) throw new Error('Unknown physical pin mode. Run Reconfigure and retry.');
+        pins.set(value,data.pinMode);
+    }
+    const affectedPins = new Set(pin ? [pin] : []);
+    if (endpoints.get(ep)?.inputSource) affectedPins.add(endpoints.get(ep).inputSource);
+    if (key === 'pin_mode') pins.set(pin,value);
+    else {
+        const endpoint = endpoints.get(ep);
+        if (!endpoint) throw new Error(`CH${ep} is not available on this device`);
+        if (key === 'input_source') endpoint.inputSource = value;
+        if (key === 'input_gesture') endpoint.inputGesture = value;
+        if (key === 'switch_type') endpoint.switchType = value;
+        if (key === 'input_mode') {
+            if (endpoint.inputSource) pins.set(endpoint.inputSource,value);
+            else endpoint.inputMode=value;
+        }
+    }
+    if (endpoints.get(ep)?.inputSource) affectedPins.add(endpoints.get(ep).inputSource);
+    for (const [id, endpoint] of endpoints) {
+        if (id !== ep && !affectedPins.has(endpoint.inputSource)) continue;
+        const mode = endpoint.inputSource ? pins.get(endpoint.inputSource) : endpoint.inputMode;
+        if (mode === 1 && endpoint.inputGesture !== 0)
+            throw new Error(`CH${id}: rocker requires input_gesture=legacy. Set legacy first, or change the pin to push.`);
+        if (mode === 1 && endpoint.switchType > 1)
+            throw new Error(`CH${id}: rocker supports only switch_type=toggle or momentary. Change switch_type first.`);
+    }
+    for (const source of affectedPins) {
+        const assigned = [...endpoints].filter(([,e])=>e.inputSource===source);
+        if (assigned.some(([,e])=>e.inputGesture===0) && assigned.some(([,e])=>e.inputGesture!==0))
+            throw new Error(`${pinNames[source-1].toUpperCase()}: cannot mix legacy and single/double/hold on one pin (CH${assigned.map(([id])=>id).join(', CH')}). Unassign conflicting endpoints first.`);
+    }
+}
+function routingWrite(device, operation) {
+    if (!device) throw new Error('Device is required to verify input configuration');
+    const pending = (configurationWrites.get(device) ?? Promise.resolve()).then(operation);
+    configurationWrites.set(device, pending.catch(()=>{}));
+    return pending;
+}
+
 // Attribute caches are persisted by herdsman; no extra device configuration is stored here.
 // Unknown settings stay visible until the first read, rather than hiding a usable control.
 const conditionalFields = {
@@ -48,34 +144,54 @@ const conditionalFields = {
     switch_actions: ['toggle', 'momentary'],
 };
 const endpointVisibility = new WeakMap();
-function fieldVisible(key, endpoint) {
+function fieldVisible(key, endpoint, device) {
     if (!conditionalFields[key]) return true;
-    const type = endpoint?.getClusterAttributeValue?.(cluster, 'switchType');
-    if (key === 'switch_actions' && endpoint?.getClusterAttributeValue?.(cluster, 'inputMode') === 1) return false;
+    const type = cached(endpoint,'switchType');
+    if (key === 'switch_actions' && effectiveMode(endpoint,device) === 1) return false;
     return type === undefined || conditionalFields[key].includes(modes[type]);
 }
-function visibilitySignature(endpoint) {
-    return Object.keys(conditionalFields).map((key) => Number(fieldVisible(key, endpoint))).join('');
+function presentationSignature(device) {
+    return JSON.stringify([
+        ...channelEndpoints(device).map((ep)=>[
+            ...Object.keys(conditionalFields).map((key)=>fieldVisible(key,ep,device)),
+            ...['input_gesture','input_mode','switch_type'].map((key)=>fieldValues(key,[],ep,device)),
+        ]),
+        ...Array.from({length:8},(_,i)=>pinCanUseRocker(i+1,device)),
+    ]);
 }
-function endpointFields(endpoint) {
-    if (endpoint) endpointVisibility.set(endpoint, visibilitySignature(endpoint));
-    return fields.filter(([key]) => fieldVisible(key, endpoint));
+function endpointFields(endpoint, device) {
+    return fields.filter(([key]) => fieldVisible(key,endpoint,device));
 }
 function updateFieldVisibility(endpoint, data, meta) {
-    if (data.inputMode === undefined && data.switchType === undefined) return;
-    const before = endpointVisibility.get(endpoint) ?? '1'.repeat(Object.keys(conditionalFields).length);
-    // Also supports callers which have not yet populated the herdsman attribute cache.
-    endpoint.saveClusterAttributeKeyValue?.(cluster, data);
-    const after = visibilitySignature(endpoint);
-    endpointVisibility.set(endpoint, after);
-    if (before !== after) meta?.deviceExposesChanged?.();
+    if (!routingAttributes.some((attr)=>data[attr]!==undefined) && data.pinMode===undefined) return;
+    endpoint.saveClusterAttributeKeyValue?.(cluster,data);
+    const device = meta?.device;
+    if (!device) return;
+    const before = endpointVisibility.get(device), after = presentationSignature(device);
+    endpointVisibility.set(device,after);
+    if (before !== after) meta.deviceExposesChanged?.();
 }
-async function readInputModes(device) {
+async function readInputModes(device, meta) {
     // Physical mode is shared by all endpoints mapped to a pin. Read back aliases
     // after a mode write, including endpoints whose mappings are not cached yet.
     for (const endpoint of device.endpoints.filter((ep) => ep.ID >= 1 && ep.ID <= 24))
-        await endpoint.read(cluster, ['inputMode']);
+        await readFresh(endpoint, ['inputMode'], meta);
+    for (const endpoint of channelEndpoints(device).filter((ep)=>ep.ID<=8))
+        await readFresh(endpoint,['pinMode'],meta);
 }
+const antennaSettings = {
+    key: ['antenna', 'antenna_active'],
+    convertSet: async (entity, key, value, meta) => {
+        if (key !== 'antenna' || !['internal','external'].includes(value)) throw new Error('antenna must be internal or external');
+        const endpoint = meta.device.getEndpoint(1);
+        await endpoint.write(cluster, {antenna: value === 'external' ? 1 : 0}, {disableDefaultResponse:false});
+        await endpoint.read(cluster, ['antenna','antennaActive']);
+        return {state:{antenna:value}};
+    },
+    convertGet: async (entity, key, meta) => {
+        await meta.device.getEndpoint(1).read(cluster, [key === 'antenna' ? 'antenna' : 'antennaActive']);
+    },
+};
 const resetReasons=['unknown','power_on','external','software','panic','interrupt_watchdog',
     'task_watchdog','watchdog','deep_sleep','brownout','sdio','usb','jtag','efuse','power_glitch','cpu_lockup'];
 const diagnostics=[['uptime','uptimeSeconds',0x30,0x23],['reset_reason','resetReason',0x31,0x20],
@@ -92,9 +208,14 @@ const pinSettings=pinNames.flatMap((pin,index)=>pinFields.map(([property,attr,,t
         else if(typeof values[0]==='string'){encoded=values.indexOf(value);if(encoded<0)throw new Error('Invalid pin mode');}
         else if(!Number.isInteger(value) || value<values[0] || value>values[1])throw new Error('Invalid pin timing');
         const endpoint=meta.device.getEndpoint(index+1);
-        await endpoint.write(cluster,{[attr]:encoded},{disableDefaultResponse:false});await endpoint.read(cluster,[attr]);
-        if (attr === 'pinMode') await readInputModes(meta.device);
-        return {state:{[key]:value}};
+        const write = async () => {
+            if (attr === 'pinMode') await validateRouting(meta.device, null, 'pin_mode', encoded, meta, index+1);
+            await endpoint.write(cluster,{[attr]:encoded},{disableDefaultResponse:false});
+            await readFresh(endpoint,[attr],meta);
+            if (attr === 'pinMode') await readInputModes(meta.device,meta);
+            return {state:{[key]:value}};
+        };
+        return attr === 'pinMode' ? routingWrite(meta.device,write) : write();
     },
     convertGet:async(entity,key,meta)=>{await meta.device.getEndpoint(index+1).read(cluster,[attr]);},
 })));
@@ -103,6 +224,8 @@ const customCluster = deviceAddCustomCluster(cluster, {
     attributes: Object.fromEntries([
         ...fields.map(([, name, ID, type]) => [name, {name, ID, type, write: true}]),
         ...diagnostics.map(([,name,ID,type])=>[name,{name,ID,type}]),
+        ['antenna',{name:'antenna',ID:0x33,type:0x20,write:true}],
+        ['antennaActive',{name:'antennaActive',ID:0x34,type:0x20}],
         ...pinFields.map(([,name,ID,type])=>[name,{name,ID,type,write:true}]),
         ['channelRoute', {name: 'channelRoute', ID: 0x12, type: 0x20}],
         ['bindingStatus', {name: 'bindingStatus', ID: 0x13, type: 0x20}],
@@ -136,10 +259,14 @@ const settings = fields.map(([key, attr, , type, values]) => ({
             if (!Number.isInteger(value) || value < values[0] || value > values[1]) throw new Error(`${key} outside ${values[0]}..${values[1]}`);
             encoded = value;
         }
-        await entity.write(cluster, {[attr]: encoded}, {disableDefaultResponse: false});
-        if (attr === 'inputMode' && meta?.device) await readInputModes(meta.device);
-        else await entity.read(cluster, attr === 'inputSource' ? [attr, 'inputMode'] : [attr]);
-        return {state: {[key]: value}};
+        const write = async () => {
+            if (routingKeys.has(key)) await validateRouting(meta?.device, entity.ID, key, encoded, meta);
+            await entity.write(cluster, {[attr]: encoded}, {disableDefaultResponse: false});
+            if (attr === 'inputMode' && meta?.device) await readInputModes(meta.device,meta);
+            else await readFresh(entity, attr === 'inputSource' ? [attr, 'inputMode'] : [attr], meta);
+            return {state: {[key]: value}};
+        };
+        return routingKeys.has(key) ? routingWrite(meta?.device,write) : write();
     },
     convertGet: async (entity) => { await entity.read(cluster, [attr]); },
 }));
@@ -160,6 +287,8 @@ const received = {
         if(ep<=8)for(const [key,attr,,,values] of pinFields)
             if(data[attr]!==undefined)out[`${key}_${pinNames[ep-1]}`]=key==='pin_invert'?Boolean(data[attr]):
                 key==='pin_mode'?values[data[attr]]:data[attr];
+        if(ep===1)for(const [key,attr] of [['antenna','antenna'],['antenna_active','antennaActive']])
+            if(data[attr]!==undefined)out[key]=['internal','external'][data[attr]];
         if(ep===1)for(const [key,attr] of diagnostics)
             if(data[attr]!==undefined)out[key]=key==='reset_reason' ? (resetReasons[data[attr]] ?? 'unknown') : data[attr];
         if (data.channelRoute !== undefined) out[`control_path_ch${ep}`] = ['binding', 'z2m', 'mixed'][data.channelRoute];
@@ -189,9 +318,9 @@ const diagnosticSettings={key:['number_of_resets',...diagnostics.map((x)=>x[0])]
     }};
 const descriptions = {
     input_source: 'Physical source pin, or none for UART/USB only. D6/D7 are reserved for UART. Saved on device.',
-    input_gesture: 'legacy preserves raw-contact behavior. single/double activate this endpoint once; hold activates until release. A pin cannot mix legacy and decoded mappings. Set the original endpoint to single before adding double/hold mappings.',
+    input_gesture: 'Rocker requires legacy (the only allowed gesture in rocker mode). legacy preserves raw-contact behavior. single/double activate this endpoint once; hold activates until release. A pin cannot mix legacy and decoded mappings. Set the original endpoint to single before adding double/hold mappings.',
     input_mode: 'Physical input. rocker+toggle sends Toggle on both edges; rocker+momentary follows closed=ON/open=OFF. Advanced modes require push.',
-    switch_type: 'Per-channel logical function. Brightness-only modes never send On/Off.',
+    switch_type: 'Per-channel logical function. Rocker supports only toggle/momentary; advanced types require push. Brightness-only modes never send On/Off.',
     switch_actions: 'Push toggle/momentary: off, on, toggle, or on_off (alternating explicit On/Off, first On after reboot or writing this option). Unrelated settings retain the sequence. Momentary alternates on press and release. Visible only for push with toggle/momentary; other types ignore this setting.',
     transition_time: 'Transition duration in 0.1 seconds; default 25 = 2.5 seconds.',
     binding_priority: 'Default ON: direct binding suppresses action. OFF: direct control also sends action. Saved on device.',
@@ -201,8 +330,8 @@ const descriptions = {
 export default {
     zigbeeModel: ['XIAO-C6-8CH', 'XIAO-C6-4CH-FAIL1'],
     model: 'XIAO-C6-8CH', vendor: 'DIY-XIAO',
-    description: 'Eight-input / 24-endpoint mains-powered Zigbee switch/dimmer/scene controller with Zigbee OTA and two antenna variants',
-    version: '0.1.2',
+    description: 'Eight-input / 24-endpoint mains-powered Zigbee switch/dimmer/scene controller with Zigbee OTA and runtime antenna selection',
+    version: '0.2.1',
     ota: {modelId: 'XIAO-C6-8CH', manufacturerName: 'DIY-XIAO'},
     extend: [customCluster, identify(), {isModernExtend: true, configure: [async (device) => {
         for (const ep of device.endpoints.filter((x) => x.ID >= 1 && x.ID <= 24)) {
@@ -215,13 +344,20 @@ export default {
         }
         await device.getEndpoint(1).read('haDiagnostic',['numberOfResets']);
         await device.getEndpoint(1).read(cluster,diagnostics.map((x)=>x[1]));
+        await device.getEndpoint(1).read(cluster,['antenna','antennaActive']);
         device.powerSource = 'Mains (single phase)'; await device.save();
     }]}],
     endpoint: () => Object.fromEntries(channels.map((name, i) => [name, i + 1])),
-    meta: {multiEndpoint: true}, fromZigbee: [received,diagnosticReports], toZigbee: [...settings,...pinSettings,diagnosticSettings],
-    exposes: (device) => [
+    meta: {multiEndpoint: true}, fromZigbee: [received,diagnosticReports], toZigbee: [...settings,...pinSettings,diagnosticSettings,antennaSettings],
+    exposes: (device) => {
+        const result = [
+        e.enum('antenna',ea.ALL,['internal','external']).withCategory('config')
+            .withDescription('Global persistent RF antenna. Default internal; external requires an attached antenna. A changed value triggers a restart after 2 seconds. UART/USB can recover lost radio access.'),
+        e.enum('antenna_active',ea.STATE_GET,['internal','external']).withCategory('diagnostic')
+            .withDescription('Antenna active since boot. A saved change applies after the scheduled restart.'),
         ...pinNames.flatMap((pin)=>pinFields.map(([key,,,type,values])=>{
             const name=`${key}_${pin}`;
+            if(key==='pin_mode' && !pinCanUseRocker(pinNames.indexOf(pin)+1,device)) values=['push'];
             const expose=type===0x10?e.binary(name,ea.ALL,true,false):typeof values[0]==='string'?e.enum(name,ea.ALL,values):
                 e.numeric(name,ea.ALL).withValueMin(values[0]).withValueMax(values[1]).withValueStep(1).withUnit('ms');
             return expose.withCategory('config').withDescription(`Shared electrical/gesture setting for ${pin.toUpperCase()}; affects all endpoints assigned to this pin.`);
@@ -234,7 +370,8 @@ export default {
             .withDescription('Direct-control APS requests rejected locally since boot. Does not measure lamp delivery or group acknowledgements.'),
         e.action(channels.flatMap((ch) => actions.map((action) => `${ch}_${action}`))),
         ...channels.flatMap((ch) => [
-            ...endpointFields(device?.getEndpoint?.(Number(ch.slice(2)))).map(([key, , , type, values]) => {
+            ...endpointFields(device?.getEndpoint?.(Number(ch.slice(2))),device).map(([key, , , type, values]) => {
+                values=fieldValues(key,values,device?.getEndpoint?.(Number(ch.slice(2))),device);
                 const expose = type===0x42 ? e.text(key,ea.ALL) : key === 'binding_priority' ? e.binary(key, ea.ALL, 'ON', 'OFF') :
                     key === 'invert' ? e.binary(key, ea.ALL, true, false) :
                     typeof values[0] === 'string' ? e.enum(key, ea.ALL, values) :
@@ -248,5 +385,8 @@ export default {
             e.numeric('binding_clusters', ea.STATE).withEndpoint(ch).withCategory('diagnostic')
                 .withDescription('Binding bits: 1 On/Off, 2 Level, 4 Color, 8 Scenes'),
         ]),
-    ],
+        ];
+        if (device) endpointVisibility.set(device,presentationSignature(device));
+        return result;
+    },
 };

@@ -6,7 +6,7 @@
 #define XIAO_OTA_MANUFACTURER 0x131b
 #define XIAO_OTA_IMAGE_BASE 0xc600
 #define XIAO_OTA_HARDWARE_VERSION 1
-#define XIAO_OTA_IMAGE_TYPE (XIAO_OTA_IMAGE_BASE + XIAO_EXTERNAL_ANTENNA)
+#define XIAO_OTA_IMAGE_TYPE 0xc602
 #define XIAO_OTA_ENDPOINT 1
 
 void ota_client_init(bool (*prepare_restart)(void));
@@ -17,3 +17,6 @@ void ota_client_poll(uint64_t now);
 void ota_client_cancel(void);
 bool ota_client_reboot_pending(void);
 void ota_client_runtime(serial_runtime_t *runtime);
+
+bool ota_client_busy(void);
+void ota_client_block_updates(bool blocked);

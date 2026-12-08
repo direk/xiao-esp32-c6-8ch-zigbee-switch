@@ -1,4 +1,4 @@
-name: Both antenna variants
+name: Universal firmware and direct legacy OTA
 on:
   push:
     branches: [main]
@@ -24,6 +24,7 @@ jobs:
           npm run test:device
           npm run test:router
           npm run test:config-write
+          npm run test:antenna
       - name: Test binding table decoder
         shell: bash
         run: |
@@ -31,7 +32,7 @@ jobs:
           /tmp/xiao-binding-test
           cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -I firmware/main firmware/main/ota_stream.c tests/ota_stream_test.c -o /tmp/xiao-ota-test
           /tmp/xiao-ota-test
-      - name: Build and package external and internal antenna firmware
+      - name: Build universal firmware and direct OTA envelopes
         shell: bash
         run: |
           . /opt/esp/idf/export.sh
@@ -41,13 +42,11 @@ jobs:
         run: XIAO_OTA_DIST=dist node --test tests/ota_image.test.mjs
       - uses: actions/upload-artifact@v4
         with:
-          name: xiao-both-antennas
+          name: xiao-universal-and-direct-ota
           if-no-files-found: error
           path: |
-            dist/application-external.bin
-            dist/application-internal.bin
-            dist/firmware-factory-external.bin
-            dist/firmware-factory-internal.bin
+            dist/application.bin
+            dist/firmware-factory.bin
             dist/xiao-8ch-v*.zip
             dist/xiao-c6-8ch.mjs
             dist/manifest.json

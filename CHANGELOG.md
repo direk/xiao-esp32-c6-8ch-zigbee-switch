@@ -1,5 +1,23 @@
 # Historia zmian
 
+## 2.4.0 — 8 grudnia 2026
+
+- Konwerter 0.2.1: dla rockera tylko input_gesture=legacy oraz typy
+  toggle/momentary. Blokada sprzecznych zapisów na podstawie świeżych odczytów
+  urządzenia, także przez MQTT, aliasy input_mode, wspólne piny i input_source.
+  Dynamiczne opcje i kolejka zapisów chronią przed nieaktualnym cache i wyścigami.
+
+- Jeden firmware z globalnym wyborem anteny internal/external w Z2M (konwerter
+  0.2.1) oraz przez ANTENNA na UART/USB (protokół 4). Wewnętrzna domyślnie.
+- Trwały zapis w oddzielnej przestrzeni xiao_rf, odczyt aktywnego i zapisanego
+  wyboru, kontrolowany restart po 2 sekundach; blokada zmiany podczas OTA.
+- Wspólny imageType OTA 0xC602. Kontenery zgodności 2.4.0 dla C600/C601
+  umożliwiają bezpośrednie OTA z obu wariantów 2.3.1, z identycznym payloadem
+  i domyślną anteną wewnętrzną. Bez mostów i zachowania starego wyboru.
+- Pakowanie wspólnego obrazu i kontenerów OTA, dokumentacja odzyskania
+  łączności przez USB/UART. Paczka wydania zawiera firmware USB, trzy
+  kontenery OTA, konwerter 0.2.1, źródła i sumy kontrolne.
+
 ## 2.3.1 — 27 listopada 2026
 
 - Konwerter 0.1.2: dynamiczna widoczność min/max level, temperatury barwowej,

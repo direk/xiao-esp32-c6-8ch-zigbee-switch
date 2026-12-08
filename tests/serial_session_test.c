@@ -60,7 +60,7 @@ int main(int argc,char **argv) {
     request("@7 HOLD 2 9999999999999999999\n");assert(!strcmp(reply,"@7 ERR DURATION\n"));
     request("@7\n");assert(!strcmp(reply,"@7 ERR SYNTAX\n"));request("RESET ALL\n");assert(!strcmp(reply,"ERR SYNTAX\n") && !resets);
     runtime.joined=false;runtime.bindings_known=false;
-    request("INFO\n");assert(strstr(reply,"\"protocol\":3") && strstr(reply,"\"firmware\":\"2.3.0\""));
+    request("INFO\n");assert(strstr(reply,"\"protocol\":4") && strstr(reply,"\"firmware\":\"2.3.0\""));
     request("STATUS\n");assert(strstr(reply,"\"joined\":false") && strstr(reply,"\"short_address\":null"));
     channel_config_t saved[CHANNELS];memcpy(saved,cfg,sizeof(saved));uint8_t saved_priority[ENDPOINTS];memcpy(saved_priority,priority,sizeof(priority));
     reset_fails=true;assert(!request("@100 RESET\n") && !strcmp(reply,"@100 ERR STORAGE\n"));

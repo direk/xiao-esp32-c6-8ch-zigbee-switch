@@ -353,3 +353,41 @@ przypiętej biblioteki 1.6.9 potwierdziła stały krok 21 bajtów, także dla
   nie zmienia to zakresu ani zachowania, bo endpoint jest wcześniej walidowany.
 - Pełny test sprzętowy funkcji i panelu dynamicznych pól pozostaje odrębny od
   testów programowych; manifest nie deklaruje go jako wykonanego.
+
+## 2.4.0 — jedna aplikacja, bezpośrednie OTA (lokalnie)
+
+- Docelowo jedna kompilacja ESP-IDF 5.4.2, esp-zboss-lib i esp-zigbee-lib 1.6.9,
+  z domyślną anteną wewnętrzną przy braku ustawienia xiao_rf/selected.
+- Trzy kontenery OTA 2.4.0: C600 i C601 dla obu starych wariantów 2.3.1 oraz
+  C602 dla nowego wspólnego klienta. Wszystkie zawierają identyczny payload
+  application.bin. Nie ma pośrednich aplikacji ani wersji 2.3.2 w paczce.
+- Test OTA korzysta z niezmienionych funkcji identity_ok/query_image z wydania
+  v2.3.1 (fixture legacy_ota_2_3_1.h), kompilowanych dla obu starych wariantów.
+  Weryfikuje przyjęcie właściwego kontenera 2.4.0 oraz odrzucenie niewłaściwego
+  typu. Dekoder herdsman sprawdza rzeczywiste pliki, SHA512 i identyczność payloadów.
+- Test anteny: oba stare warianty bez ustawienia uruchamiają wewnętrzną;
+  późniejsze ustawienie runtime jest trwałe. Testy obejmują błąd zapisu,
+  opóźnienie restartu, OTA busy, UART/USB i deduplikację @ID.
+- Testy callbacków chronią przed rekurencją SDK. Test polityki OTA sprawdza,
+  że sama oferta aktualizacji nie blokuje anteny bez końca, a aktywny transfer
+  i oczekiwanie na restart blokują zmianę.
+- Kompilacja jednej aplikacji zakończona poprawnie. `XIAO_OTA_DIST=dist npm test`:
+  31/31, bez pominięć; 10 natywnych zestawów testów z ASan/UBSan zaliczonych.
+- Bez publikacji, podłączania portu i wgrywania. Nie wykonano radiowego OTA
+  ani przełączenia anteny na sprzęcie; flagi sprzętowe manifestu pozostają false.
+
+
+## Konwerter 0.2.1 — rocker i legacy (lokalnie, 8 grudnia 2026)
+
+- `XIAO_OTA_DIST=dist npm test`: 39/39, bez pominięć.
+- Dla wszystkich 24 endpointów: rocker oferuje tylko legacy i typy
+  toggle/momentary; push przywraca pełne listy. Zmiana pinMode odświeża także
+  inne przypisane endpointy bez osobnego raportu ich aliasów inputMode.
+- Walidacja świeżych odczytów zamiast meta.state i starego cache: brak zapisu
+  dla rocker+decoded, rocker+zaawansowany typ, mieszanych gestów na wspólnym
+  pinie, niezgodnego input_source oraz niepełnej odpowiedzi/timeoutu.
+- Zamienione źródła D0/D1, wspólne przypisania CH6/CH18, wejścia wirtualne,
+  przejście push/rocker, odblokowanie kolejki po błędzie i dwa jednoczesne
+  sprzeczne żądania. Naprawa jednego pinu nie przestawia innych kanałów.
+- Wyłącznie konwerter, testy i dokumentacja; bez zmian w aplikacji firmware’u,
+  publikacji ani wgrywania. Zachowanie panelu Z2M użytkownika wymaga sprawdzenia.

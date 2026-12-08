@@ -21,6 +21,7 @@ static const char *TAG="xiao_ota";
 static const esp_partition_t *target, *running;
 static esp_ota_handle_t handle;
 static ota_stream_t stream;
+static bool updates_blocked;
 static bool handle_open, validated, approved, available, boot_confirmed;
 static bool (*prepare_restart_cb)(void);
 static uint32_t offered_version, offered_size;
@@ -66,7 +67,7 @@ static bool identity_ok(const esp_zb_ota_file_header_t *header) {
 }
 static esp_err_t query_image(const esp_zb_zcl_ota_upgrade_query_image_resp_message_t *m) {
     if (m->info.status!=ESP_ZB_ZCL_STATUS_SUCCESS || m->query_status!=ESP_ZB_ZCL_STATUS_SUCCESS) return ESP_OK;
-    if (handle_open || validated || restart_at) return ESP_ERR_INVALID_STATE;
+    if (updates_blocked || handle_open || validated || restart_at) return ESP_ERR_INVALID_STATE;
     const esp_partition_t *next=esp_ota_get_next_update_partition(NULL);
     if (!available || !next || m->manufacturer_code!=XIAO_OTA_MANUFACTURER || m->image_type!=XIAO_OTA_IMAGE_TYPE ||
         m->file_version<=XIAO_OTA_FILE_VERSION || m->image_size<86 || m->image_size>next->size+66) return failed(ESP_ERR_INVALID_ARG);
@@ -79,7 +80,7 @@ static esp_err_t upgrade(const esp_zb_zcl_ota_upgrade_value_message_t *m) {
     if (m->info.status!=ESP_ZB_ZCL_STATUS_SUCCESS) return failed(ESP_FAIL);
     switch (m->upgrade_status) {
     case ESP_ZB_ZCL_OTA_UPGRADE_STATUS_START:
-        if (!available || !approved || handle_open || validated || restart_at) return failed(ESP_ERR_INVALID_STATE);
+        if (updates_blocked || !available || !approved || handle_open || validated || restart_at) return failed(ESP_ERR_INVALID_STATE);
         target=esp_ota_get_next_update_partition(NULL);
         if (!target || target->address==running->address) return failed(ESP_ERR_INVALID_STATE);
         ota_stream_init(&stream,target->size); header_length=0; last_progress=0;
@@ -138,7 +139,7 @@ esp_err_t ota_client_action(esp_zb_core_action_callback_id_t id,const void *mess
 }
 static void first_query(uint8_t unused) {
     (void)unused;
-    if (available && esp_zb_bdb_dev_joined() && !handle_open && !restart_at) {
+    if (!updates_blocked && available && esp_zb_bdb_dev_joined() && !handle_open && !restart_at) {
         esp_zb_ota_upgrade_client_query_interval_set(XIAO_OTA_ENDPOINT,24*60);
         // SDK 1.x declaration swaps the parameter names; types/order are address, endpoint.
         esp_zb_ota_upgrade_client_query_image_req(0x0000,1);
@@ -160,7 +161,6 @@ void ota_client_poll(uint64_t now) {
 }
 bool ota_client_reboot_pending(void) { return restart_at!=0; }
 void ota_client_runtime(serial_runtime_t *r) {
-    r->antenna=XIAO_EXTERNAL_ANTENNA ? "external" : "internal";
     r->ota_enabled=available;r->ota_state=state;r->ota_slot=running ? running->label : "unknown";
     r->ota_file_version=XIAO_OTA_FILE_VERSION;r->ota_image_type=XIAO_OTA_IMAGE_TYPE;r->ota_manufacturer=XIAO_OTA_MANUFACTURER;
     r->ota_received=stream.received;r->ota_total=stream.expected;
@@ -179,4 +179,11 @@ esp_err_t ota_client_add_cluster(esp_zb_cluster_list_t *clusters) {
     if (err==ESP_OK) err=esp_zb_ota_cluster_add_attr(ota,ESP_ZB_ZCL_ATTR_OTA_UPGRADE_SERVER_ENDPOINT_ID,&server_endpoint);
     if (err==ESP_OK) err=esp_zb_cluster_list_add_ota_cluster(clusters,ota,ESP_ZB_ZCL_CLUSTER_CLIENT_ROLE);
     return err;
+}
+
+// An offer/check alone does not write flash and must not lock antenna selection indefinitely.
+bool ota_client_busy(void) {return handle_open || validated || restart_at;}
+void ota_client_block_updates(bool blocked) {
+    updates_blocked=blocked;
+    if(blocked && !handle_open && !validated)approved=false;
 }

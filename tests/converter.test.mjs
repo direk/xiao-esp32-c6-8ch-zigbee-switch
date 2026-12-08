@@ -44,6 +44,7 @@ function fixture() {
     const endpoints = Array.from({length: 24}, (_, i) => ({
         ID: i + 1,
         attributes: {},
+        server: {inputSource:i<8?i+1:0,inputGesture:i<8?0:i<16?2:3,inputMode:0,switchType:i>=16?3:0,pinMode:0,sceneList:''},
         saveClusterAttributeKeyValue(cluster, values) { Object.assign(this.attributes, values); },
         getClusterAttributeValue(cluster, name) { return this.attributes[name]; },
         write: async (cluster, values, options) => {
@@ -59,6 +60,14 @@ function fixture() {
             const bytes = frame.toBuffer();
             const parsed = Zcl.Frame.fromBuffer(0xfc00, Zcl.Header.fromBuffer(bytes), bytes, customClusters);
             calls.push({kind: 'write', ep: i + 1, values, options, parsed: parsed.payload});
+            const endpoint=endpoints[i];Object.assign(endpoint.server,values);
+            let pin;
+            if(values.pinMode!==undefined)pin=i+1;
+            if(values.inputMode!==undefined && endpoint.server.inputSource) {
+                pin=endpoint.server.inputSource;endpoints[pin-1].server.pinMode=values.inputMode;
+            }
+            if(pin)for(const e of endpoints)if(e.server.inputSource===pin)e.server.inputMode=endpoints[pin-1].server.pinMode;
+            if(values.inputSource)endpoint.server.inputMode=endpoints[values.inputSource-1].server.pinMode;
         },
         command: async (cluster, name, payload, options) => {
             const frame=Zcl.Frame.create(1,0,false,undefined,1,name,cluster,payload,customClusters);
@@ -70,6 +79,9 @@ function fixture() {
             const schema = Zcl.Utils.getCluster(cluster, undefined, customClusters);
             for (const name of attributes) assert.ok(Zcl.Utils.getClusterAttribute(schema, name, undefined));
             calls.push({kind: 'read', ep: i + 1, attributes});
+            const values=Object.fromEntries(attributes.map((name)=>[name,endpoints[i].server[name] ?? 0]));
+            endpoints[i].saveClusterAttributeKeyValue(cluster,values);
+            return values;
         },
         bind: async () => assert.fail('Configure must not bind On/Off to coordinator'),
     }));
@@ -373,6 +385,7 @@ test('global diagnostics use standard resets plus read-only custom attributes on
 
 test('24 endpoints expose independent source/gesture/function/bindings with unchanged legacy names',async()=>{
     const {device,calls,meta}=fixture();await definition.configure(device,{},definition);
+    for(const ep of device.endpoints) {ep.server.inputSource=0;ep.server.inputGesture=3;}
     for(let ep=1;ep<=24;++ep) {
         for(const [key,value,id,encoded] of [['input_source','D9',16,8],['input_gesture','hold',17,3],['binding_priority','OFF',14,0]]) {
             await tz.convertSet(null,`${key}_ch${ep}`,value,meta);
@@ -455,6 +468,8 @@ test('changing shared pin mode reads all endpoint aliases; remapping reads the n
     assert.deepEqual(calls.filter((x)=>x.kind==='read' && x.attributes.length===1 && x.attributes[0]==='inputMode').map((x)=>x.ep),
         Array.from({length:24},(_,i)=>i+1));
     calls.length = 0;
+    await dispatch({input_gesture_ch24:'legacy'},meta);
+    calls.length=0;
     await dispatch({input_source_ch24:'D1'},meta);
     assert.deepEqual(calls.at(-1),{kind:'read',ep:24,attributes:['inputSource','inputMode']});
 });
@@ -499,6 +514,7 @@ test('hiding fields preserves cached values and failed type writes do not change
     const endpoint = device.getEndpoint(24);
     const saved = {minLevel:17,maxLevel:201,sceneId:3,sceneGroup:42,sceneList:'0,1,3',switchAction:3};
     endpoint.saveClusterAttributeKeyValue('xiaoControl',{...saved,inputMode:0,switchType:13});
+    Object.assign(endpoint.server,{...saved,inputMode:0,switchType:13});
     const keys = () => definition.exposes(device,{}).filter((x)=>x.endpoint==='ch24').map((x)=>x.property);
     const before = keys();
     endpoint.write = async()=>{throw new Error('Simulated failed Zigbee write');};
@@ -511,4 +527,148 @@ test('hiding fields preserves cached values and failed type writes do not change
     }
     assert.ok(keys().includes('scene_list_ch24'));
     assert.ok(!keys().includes('scene_id_ch24'));
+});
+
+test('antenna is global on endpoint 1 with validated enum and separate active readback', async () => {
+    const {device,calls,meta}=fixture();await definition.configure(device,{},definition);
+    const exposes=definition.exposes(device,{});
+    assert.deepEqual(exposes.find((e)=>e.property==='antenna').values,['internal','external']);
+    assert.equal(exposes.filter((e)=>e.name==='antenna').length,1);
+    assert.equal(exposes.find((e)=>e.property==='antenna_active').access,5);
+    const result=await dispatch({antenna:'external'},meta);
+    assert.deepEqual(result,{state:{antenna:'external'}});
+    const write=calls.findLast((c)=>c.kind==='write');assert.equal(write.ep,1);
+    assert.deepEqual(write.parsed,[{attrId:0x33,dataType:0x20,attrData:1}]);
+    assert.deepEqual(fz.convert(definition,{endpoint:device.getEndpoint(1),type:'readResponse',data:{antenna:1,antennaActive:0}}),
+        {antenna:'external',antenna_active:'internal'});
+    assert.equal(fz.convert(definition,{endpoint:device.getEndpoint(2),type:'readResponse',data:{antenna:1,antennaActive:0}}),undefined);
+    await assert.rejects(dispatch({antenna:'auto'},meta));
+    await assert.rejects(dispatch({antenna_active:'external'},meta));
+});
+
+test('all 24 rocker endpoints offer only legacy and basic types; push restores choices', () => {
+    const {device,meta}=fixture();let notifications=0;meta.deviceExposesChanged=()=>{++notifications;};
+    const values=(key,ep)=>definition.exposes(device,{}).find((x)=>x.property===`${key}_ch${ep}`).values;
+    for(let ep=1;ep<=24;++ep) {
+        fz.convert(definition,{endpoint:device.getEndpoint(ep),type:'readResponse',data:{inputSource:0,inputGesture:0,inputMode:1,switchType:0}},undefined,{},meta);
+        assert.deepEqual(values('input_gesture',ep),['legacy']);
+        assert.deepEqual(values('switch_type',ep),['toggle','momentary']);
+        fz.convert(definition,{endpoint:device.getEndpoint(ep),type:'attributeReport',data:{inputMode:0}},undefined,{},meta);
+        assert.deepEqual(values('input_gesture',ep),['legacy','single','double','hold']);
+        assert.equal(values('switch_type',ep).length,14);
+    }
+    assert.ok(notifications>=48);
+});
+
+test('rocker checks read XIAO rather than stale MQTT/cache and reject invalid writes before transmission', async()=>{
+    const {device,calls,meta}=fixture();await definition.configure(device,{},definition);
+    const endpoint=device.getEndpoint(6);
+    endpoint.server.inputMode=1;endpoint.server.pinMode=1; // D5 is the sixth physical pin.
+    meta.state={input_mode_ch6:'push',pin_mode_d5:'push',input_gesture_ch6:'single'};
+    for(const gesture of ['single','double','hold']) {
+        calls.length=0;
+        await assert.rejects(dispatch({input_gesture_ch6:gesture},meta),/CH6: rocker requires.*legacy/);
+        assert.equal(calls.filter((c)=>c.kind==='write').length,0);
+    }
+    await assert.rejects(dispatch({switch_type_ch6:'brightness_level'},meta),/CH6: rocker supports only/);
+    await dispatch({input_gesture_ch6:'legacy'},meta); // Repair remains possible.
+    let exposed=definition.exposes(device,{});
+    assert.deepEqual(exposed.find((e)=>e.property==='input_gesture_ch6').values,['legacy']);
+    await dispatch({pin_mode_d5:'push'},meta);
+    await dispatch({input_gesture_ch6:'single'},meta);
+    exposed=definition.exposes(device,{});
+    assert.deepEqual(exposed.find((e)=>e.property==='pin_mode_d5').values,['push']);
+    assert.deepEqual(exposed.find((e)=>e.property==='input_mode_ch6').values,['push']);
+    for(const setting of [{pin_mode_d5:'rocker'},{input_mode_ch6:'rocker'}])
+        await assert.rejects(dispatch(setting,meta),/rocker requires.*legacy/);
+    await dispatch({input_gesture_ch6:'legacy'},meta);
+    await dispatch({input_mode_ch6:'rocker'},meta);
+    assert.deepEqual(definition.exposes(device,{}).find((e)=>e.property==='input_gesture_ch6').values,['legacy']);
+});
+
+test('shared-pin aliases and remapping cannot bypass rocker or mixed-gesture restrictions',async()=>{
+    const {device,calls,meta}=fixture();await definition.configure(device,{},definition);
+    await dispatch({input_gesture_ch18:'legacy'},meta);
+    await dispatch({input_source_ch18:'D5'},meta); // Advanced function is legal while pin is push.
+    for(const setting of [{pin_mode_d5:'rocker'},{input_mode_ch6:'rocker'}]) {
+        calls.length=0;await assert.rejects(dispatch(setting,meta),/CH18: rocker supports only/);
+        assert.equal(calls.filter((c)=>c.kind==='write').length,0);
+    }
+    await dispatch({switch_type_ch18:'toggle'},meta);
+    await dispatch({pin_mode_d5:'rocker'},meta);
+    for(const ep of [6,18])assert.deepEqual(definition.exposes(device,{}).find((e)=>e.property===`input_gesture_ch${ep}`).values,['legacy']);
+    await dispatch({input_source_ch18:'none'},meta);
+    // Virtual endpoint still has rocker mode; select push before decoded gestures.
+    await dispatch({input_mode_ch18:'push'},meta);
+    await dispatch({input_gesture_ch18:'hold'},meta);
+    calls.length=0;
+    await assert.rejects(dispatch({input_source_ch18:'D5'},meta),/CH18: rocker requires.*legacy/);
+    assert.equal(calls.filter((c)=>c.kind==='write').length,0);
+    await dispatch({pin_mode_d5:'push'},meta);
+    await assert.rejects(dispatch({input_source_ch18:'D5'},meta),/D5: cannot mix legacy/);
+    await dispatch({input_gesture_ch6:'single'},meta);
+    await dispatch({input_source_ch18:'D5'},meta); // single+hold on push is legal.
+    await assert.rejects(dispatch({input_gesture_ch6:'legacy'},meta),/cannot mix legacy/);
+});
+
+test('unknown/read-failed routing is not inferred from cache and a rejected write does not poison the queue',async()=>{
+    const {device,calls,meta}=fixture();await definition.configure(device,{},definition);
+    const ep=device.getEndpoint(24),read=ep.read;
+    for(const response of ['missing','timeout']) {
+        ep.read=async()=>{if(response==='timeout')throw new Error('device read timed out');return {};};
+        calls.length=0;
+        await assert.rejects(dispatch({input_mode_ch1:'rocker'},meta),response==='missing'?/incomplete device response/:/timed out/);
+        assert.equal(calls.filter((c)=>c.kind==='write').length,0);
+    }
+    ep.read=read;
+    await dispatch({input_mode_ch1:'rocker'},meta);
+    assert.equal(device.getEndpoint(1).server.pinMode,1);
+});
+
+test('concurrent settings serialize validation and cannot create rocker plus an advanced type',async()=>{
+    for(const reverse of [false,true]) {
+        const {device,calls,meta}=fixture();await definition.configure(device,{},definition);calls.length=0;
+        const changes=[{switch_type_ch6:'brightness_level'},{pin_mode_d5:'rocker'}];
+        if(reverse)changes.reverse();
+        const results=await Promise.allSettled(changes.map((change)=>dispatch(change,meta)));
+        assert.equal(results[0].status,'fulfilled');assert.equal(results[1].status,'rejected');
+        assert.equal(calls.filter((c)=>c.kind==='write').length,1);
+        assert.ok(!(device.getEndpoint(6).server.pinMode===1 && device.getEndpoint(6).server.switchType>1));
+    }
+});
+
+test('pin-mode reports refresh gesture choices on every mapped endpoint without an alias report',async()=>{
+    const {device,meta}=fixture();await definition.configure(device,{},definition);
+    device.getEndpoint(18).saveClusterAttributeKeyValue('xiaoControl',{inputSource:6,inputGesture:0,inputMode:0,switchType:0});
+    definition.exposes(device,{});let changed=0;meta.deviceExposesChanged=()=>{++changed;};
+    const report={endpoint:device.getEndpoint(6),type:'attributeReport',data:{pinMode:1}};
+    fz.convert(definition,report,undefined,{},meta);
+    assert.equal(changed,1);
+    for(const ep of [6,18])assert.deepEqual(definition.exposes(device,{}).find((e)=>e.property===`input_gesture_ch${ep}`).values,['legacy']);
+    fz.convert(definition,report,undefined,{},meta);assert.equal(changed,1);
+    fz.convert(definition,{...report,data:{pinMode:0}},undefined,{},meta);
+    assert.equal(changed,2);
+    assert.deepEqual(definition.exposes(device,{}).find((e)=>e.property==='input_gesture_ch18').values,['legacy','single','double','hold']);
+});
+
+test('swapped physical sources validate the actual pin rather than the endpoint number',async()=>{
+    const {device,calls,meta}=fixture();
+    Object.assign(device.getEndpoint(1).server,{inputSource:2,inputGesture:1});
+    Object.assign(device.getEndpoint(2).server,{inputSource:1,inputGesture:0});
+    await definition.configure(device,{},definition);
+    await dispatch({pin_mode_d0:'rocker'},meta);
+    const exposed=definition.exposes(device,{});
+    assert.deepEqual(exposed.find((e)=>e.property==='input_gesture_ch2').values,['legacy']);
+    assert.deepEqual(exposed.find((e)=>e.property==='input_gesture_ch1').values,['legacy','single','double','hold']);
+    calls.length=0;await assert.rejects(dispatch({input_mode_ch1:'rocker'},meta),/CH1: rocker requires.*legacy/);
+    assert.equal(calls.filter((c)=>c.kind==='write').length,0);
+});
+
+test('repairing one input is not blocked by inconsistent reported aliases of an unrelated pin',async()=>{
+    const {device,meta}=fixture();await definition.configure(device,{},definition);
+    Object.assign(device.getEndpoint(3).server,{pinMode:1,inputMode:1,inputGesture:1});
+    Object.assign(device.getEndpoint(6).server,{pinMode:1,inputMode:1,inputGesture:1});
+    await dispatch({input_gesture_ch6:'legacy'},meta);
+    assert.equal(device.getEndpoint(6).server.inputGesture,0);
+    assert.equal(device.getEndpoint(3).server.inputGesture,1,'no automatic edits of another channel');
 });

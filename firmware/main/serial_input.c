@@ -57,7 +57,17 @@ static serial_parse_result_t parse(serial_parser_t *s,serial_command_t *command,
         else if(!strcmp(op,"INFO"))command->operation=SERIAL_INFO;
         else if(!strcmp(op,"STATUS"))command->operation=SERIAL_STATUS;
         else if(!strcmp(op,"RESET"))command->operation=SERIAL_RESET;
+        else if(!strcmp(op,"ANTENNA"))command->operation=SERIAL_ANTENNA_GET;
         else {snprintf(reply,cap,"ERR SYNTAX\n");return SERIAL_PARSE_ERROR;}
+        return SERIAL_PARSE_COMMAND;
+    }
+    if(!strcmp(op,"ANTENNA")) {
+        if(count!=2 || (strcmp(parts[1],"INTERNAL") && strcmp(parts[1],"EXTERNAL") &&
+                        strcmp(parts[1],"internal") && strcmp(parts[1],"external"))) {
+            snprintf(reply,cap,"ERR ANTENNA\n");return SERIAL_PARSE_ERROR;
+        }
+        command->operation=SERIAL_ANTENNA_SET;
+        command->duration=!strcmp(parts[1],"EXTERNAL") || !strcmp(parts[1],"external");
         return SERIAL_PARSE_COMMAND;
     }
     if(!strcmp(op,"LOG")) {

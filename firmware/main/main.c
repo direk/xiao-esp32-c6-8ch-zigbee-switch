@@ -17,6 +17,8 @@
 #include "device_services.h"
 #include "input_router.h"
 #include "config_write_guard.h"
+#include "antenna_state.h"
+#include "esp_system.h"
 #include <stdlib.h>
 #include "zboss_api.h"
 #include "serial_input.h"
@@ -47,9 +49,9 @@
 #define ATTR_BINDING_STATUS 0x0013
 #define ATTR_EVENT 0x0020
 #define COORDINATOR_EP 1
-#ifndef XIAO_EXTERNAL_ANTENNA
-#error "Antenna selection must be supplied by CMake"
-#endif
+#define ATTR_ANTENNA 0x0033
+#define ATTR_ANTENNA_ACTIVE 0x0034
+
 
 // XIAO D0..D5, D8/D9. UART D6/D7 (GPIO16/17) handles serial commands.
 // USB (GPIO12/13), antenna (3/14) and BOOT (9) remain separate.
@@ -60,7 +62,9 @@ static input_router_t input_router;
 static config_write_guard_t config_write_guard;
 typedef struct { uint8_t version; channel_config_v2_t channels[CHANNELS]; } legacy_config_t;
 _Static_assert(sizeof(legacy_config_t)==130,"Legacy NVS blob layout changed");
-static nvs_handle_t nv;
+static nvs_handle_t nv, antenna_nv;
+static antenna_state_t antenna;
+static uint64_t antenna_restart_at;
 // Separate key preserves the binary layout of existing config2 installations.
 #define binding_priority cfg.priorities
 static button_t inputs[ENDPOINTS];
@@ -85,6 +89,30 @@ static esp_zb_ieee_addr_t coordinator_ieee;
 static bool coordinator_known;
 
 static uint64_t now_ms(void) { return (uint64_t)esp_timer_get_time() / 1000; }
+static bool antenna_save(void *unused,uint8_t value) {
+    (void)unused;
+    return nvs_set_u8(antenna_nv,"selected",value)==ESP_OK && nvs_commit(antenna_nv)==ESP_OK;
+}
+static antenna_result_t antenna_select(uint8_t value) {
+    bool busy=reset_pending || ota_client_busy();
+    antenna_result_t result=antenna_request(&antenna,value,now_ms(),busy,antenna_save,NULL);
+    if(antenna.pending)ota_client_block_updates(true);
+    return result;
+}
+static int antenna_write(uint8_t value) {
+    antenna_result_t result=antenna_select(value);
+    return result==ANTENNA_OK ? ESP_ZB_ZCL_STATUS_SUCCESS :
+        result==ANTENNA_INVALID ? ESP_ZB_ZCL_STATUS_INVALID_VALUE : ESP_ZB_ZCL_STATUS_FAIL;
+}
+static const char *serial_antenna_select(void *unused,uint8_t value) {
+    (void)unused;
+    switch(antenna_select(value)) {
+    case ANTENNA_OK:return NULL;
+    case ANTENNA_INVALID:return "ERR ANTENNA";
+    case ANTENNA_BUSY:return "ERR BUSY";
+    default:return "ERR STORAGE";
+    }
+}
 static bool physical(unsigned i) { return (gpio_get_level(pins[i]) == 0) ^ (cfg.pins[i].invert != 0); }
 static uint8_t physical_inputs(void) {
     uint8_t mask=0;for(unsigned i=0;i<CHANNELS;++i)if(physical(i) || serial_input.buttons[i].down)mask|=1U<<i;
@@ -253,6 +281,8 @@ static int check_value(uint16_t id,uint8_t ep,uint8_t *v) {
     if(config_write_active(&config_write_guard))return ESP_ZB_ZCL_STATUS_SUCCESS;
     if(reset_pending)return ESP_ZB_ZCL_STATUS_FAIL;
     if(!v || ep<1 || ep>ENDPOINTS)return ESP_ZB_ZCL_STATUS_INVALID_VALUE;
+    if(id==ATTR_ANTENNA)return ep==1 ? antenna_write(*v) : ESP_ZB_ZCL_STATUS_INVALID_VALUE;
+    if(antenna.pending)return ESP_ZB_ZCL_STATUS_FAIL;
     write_candidate=cfg;
     channel_config_t *e=&write_candidate.channels[ep-1];
     bool valid=true;
@@ -322,6 +352,7 @@ static void write_attr(uint8_t ep,uint16_t id,uint8_t *v,uint16_t manufacturer) 
     // updates belong to the outer transaction; the SDK performs their actual copy.
     if(config_write_active(&config_write_guard))return;
     if(check_value(id,ep,v)!=ESP_ZB_ZCL_STATUS_SUCCESS)return;
+    if(id==ATTR_ANTENNA)return; // Selection was persisted by validation before the write response.
     config_write_request_t request={.ep=ep,.id=id};
     config_write_run(&config_write_guard,apply_attribute,&request);
 }
@@ -389,7 +420,7 @@ static bool prepare_ota_restart(void) {
 }
 static bool request_network_reset(void *unused) {
     (void)unused;
-    if(ota_client_reboot_pending())return false;
+    if(ota_client_reboot_pending() || antenna.pending)return false;
     ota_client_cancel();
     if(save_config()!=ESP_OK)return false;
     // Stop direct holds while old bindings/network still exist, then release UART states.
@@ -405,18 +436,28 @@ static bool request_network_reset(void *unused) {
     return true;
 }
 
+static void sync_antenna_attribute(void *unused) {
+    (void)unused;set_attr(1,ATTR_ANTENNA,&antenna.selected);
+}
 // Runs on the Zigbee scheduler: all app state and stack calls share one context.
 static void tick(uint8_t unused) {
     (void)unused;
     uint64_t now = now_ms();
     ota_client_poll(now);
+    if(antenna_restart_due(&antenna,now) && !antenna_restart_at) {
+        if(prepare_ota_restart())antenna_restart_at=now+250;
+    }
+    if(antenna_restart_at && now>=antenna_restart_at)esp_restart();
     device_services_poll(now,joined);
     refresh_bindings(now);
     update_route();
     serial_input_tick(&serial_input,now);
     serial_runtime_t runtime={.firmware_version=esp_app_get_description()->version,
         .boot_id=serial_boot_id,.joined=joined,.bindings_known=bindings_known,
-        .factory_new=esp_zb_bdb_is_factory_new(),.reset_pending=reset_pending || ota_client_reboot_pending(),
+        .factory_new=esp_zb_bdb_is_factory_new(),.reset_pending=reset_pending || ota_client_reboot_pending() || antenna.pending,
+        .antenna=antenna.active ? "external" : "internal",
+        .antenna_selected=antenna.selected ? "external" : "internal",
+        .antenna_restart_pending=antenna.pending,.set_antenna=serial_antenna_select,
         .short_address=joined?esp_zb_get_short_address():0xffff};
     for(unsigned i=0;i<ENDPOINTS;++i) {
         if(i<CHANNELS && physical(i))runtime.physical_mask|=1U<<i;
@@ -424,6 +465,12 @@ static void tick(uint8_t unused) {
     }
     ota_client_runtime(&runtime);
     serial_transport_poll(&serial_input,cfg.channels,binding_priority,&runtime,now,request_network_reset,NULL);
+    static uint8_t reported_antenna=255;
+    if(reported_antenna!=antenna.selected) {
+        config_write_run(&config_write_guard,sync_antenna_attribute,NULL);
+        report(1,ATTR_ANTENNA);report(1,ATTR_ANTENNA_ACTIVE);
+        reported_antenna=antenna.selected;
+    }
     if(serial_reset_ready(reset_pending,reset_requested_at,serial_transport_reset_acknowledged(),now)) {
         ESP_LOGW(TAG,"UART RESET: clearing Zigbee network/bindings; channel settings retained");
         esp_zb_factory_reset(); // Erases only zb_storage, then reboots into network steering.
@@ -434,7 +481,7 @@ static void tick(uint8_t unused) {
         for(unsigned i=0;i<ENDPOINTS;++i){command_t command;if(button_cancel(&inputs[i],&command))dispatch(i,&command);rebase[i]=true;}
         input_router_cancel(&input_router,physical_inputs(),now);
     }
-    if(bindings_known && !reset_pending && !ota_client_reboot_pending())input_router_poll(&input_router,&cfg,physical_inputs(),now);
+    if(bindings_known && !reset_pending && !antenna.pending && !ota_client_reboot_pending())input_router_poll(&input_router,&cfg,physical_inputs(),now);
     else input_router_cancel(&input_router,physical_inputs(),now);
     for (unsigned i = 0; i < ENDPOINTS; ++i) {
         command_t command;
@@ -442,7 +489,7 @@ static void tick(uint8_t unused) {
             if(button_cancel(&inputs[i],&command))dispatch(i,&command);
             button_rebase(&inputs[i],active(i),now);rebase[i]=false;
         }
-        if (!bindings_known || reset_pending || ota_client_reboot_pending()) continue;
+        if (!bindings_known || reset_pending || antenna.pending || ota_client_reboot_pending()) continue;
         if(input_router.endpoints[i].down && input_router.endpoints[i].hold && inputs[i].stable && inputs[i].armed && !inputs[i].holding)
             inputs[i].pressed_ms=now>=GESTURE_MS ? now-GESTURE_MS : 0;
         if(button_poll(&inputs[i],active(i),&cfg.channels[i],now,&command))dispatch(i,&command);
@@ -578,6 +625,10 @@ static void zigbee_task(void *arg) {
         add_custom(custom, ATTR_EVENT, ESP_ZB_ZCL_ATTR_TYPE_U32, rr, &events[ep - 1]);
         add_custom(custom, ATTR_CHANNEL_ROUTE, ESP_ZB_ZCL_ATTR_TYPE_U8, rr, &channel_route[ep - 1]);
         add_custom(custom, ATTR_BINDING_STATUS, ESP_ZB_ZCL_ATTR_TYPE_U8, rr, &binding_status[ep - 1]);
+        if(ep==1) {
+            add_custom(custom,ATTR_ANTENNA,ESP_ZB_ZCL_ATTR_TYPE_U8,rw,&antenna.selected);
+            add_custom(custom,ATTR_ANTENNA_ACTIVE,ESP_ZB_ZCL_ATTR_TYPE_U8,rr,&antenna.active);
+        }
         ESP_ERROR_CHECK(esp_zb_cluster_list_add_custom_cluster(clusters, custom, ESP_ZB_ZCL_CLUSTER_SERVER_ROLE));
         esp_zb_endpoint_config_t desc = {
             .endpoint = ep, .app_profile_id = ESP_ZB_AF_HA_PROFILE_ID,
@@ -657,12 +708,15 @@ void app_main(void) {
     if(err==ESP_OK && size==sizeof(*stored) && endpoint_config_valid(stored))cfg=*stored;
     else if(err==ESP_ERR_NVS_NOT_FOUND){dirty=true;dirty_at=now_ms();}
     free(stored);serial_input.pins=cfg.pins;
-    gpio_config_t output = {.pin_bit_mask = (1ULL << 3) | (1ULL << 14), .mode = GPIO_MODE_INPUT_OUTPUT};
+    ESP_ERROR_CHECK(nvs_open("xiao_rf",NVS_READWRITE,&antenna_nv));
+    uint8_t selected=0;esp_err_t antenna_err=nvs_get_u8(antenna_nv,"selected",&selected);
+    if(antenna_err!=ESP_OK && antenna_err!=ESP_ERR_NVS_NOT_FOUND)ESP_ERROR_CHECK(antenna_err);
+    if(!antenna_restore(&antenna,antenna_err==ESP_OK,selected,antenna_save,NULL))
+        ESP_ERROR_CHECK(ESP_FAIL); // Never silently fall back to another antenna on a storage error.
+    gpio_set_level(GPIO_NUM_3,0);gpio_set_level(GPIO_NUM_14,antenna.active);
+    gpio_config_t output={.pin_bit_mask=(1ULL<<3)|(1ULL<<14),.mode=GPIO_MODE_INPUT_OUTPUT};
     ESP_ERROR_CHECK(gpio_config(&output));
-    gpio_set_level(GPIO_NUM_3, 0); // Enable RF switch on XIAO.
-    gpio_set_level(GPIO_NUM_14, XIAO_EXTERNAL_ANTENNA);
-    ESP_LOGI(TAG, "Antenna: %s (RF enable=%d, select=%d)", XIAO_EXTERNAL_ANTENNA ? "external" : "internal",
-             gpio_get_level(GPIO_NUM_3), gpio_get_level(GPIO_NUM_14));
+    ESP_LOGI(TAG,"Antenna: %s",antenna.active ? "external" : "internal");
     uint64_t input_mask=1ULL<<9; // BOOT plus the eight channel pins.
     for(unsigned i=0;i<CHANNELS;++i)input_mask |= 1ULL<<pins[i];
     gpio_config_t input = {

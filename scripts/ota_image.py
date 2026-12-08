@@ -26,14 +26,14 @@ def file_version(version):
 
 
 def make_image(application, version, antenna):
-    if antenna not in ('external', 'internal'):
+    if antenna not in ('external', 'internal', 'universal'):
         raise ValueError('Unknown antenna')
     if len(application)<256 or application[0]!=0xe9:
         raise ValueError('Not an ESP-IDF application image')
     if application[48:80].split(b'\0',1)[0].decode('ascii')!=version:
         raise ValueError('Application version differs from OTA version')
     manufacturer, base, hardware = identity()
-    image_type = base + (antenna=='external')
+    image_type = base + (2 if antenna=='universal' else antenna=='external')
     label = f'XIAO8 {version} {antenna}'.encode('ascii')
     if len(label)>32:
         raise ValueError('OTA header label too long')
@@ -44,16 +44,16 @@ def make_image(application, version, antenna):
     return header + struct.pack('<HI', 0, len(application)) + application
 
 
-def index_entry(data, version, antenna, name):
+def index_entry(data, version, antenna, name, release_version=None):
     manufacturer, base, hardware = identity()
     return {
-        'manufacturerCode': manufacturer, 'imageType': base+(antenna=='external'),
+        'manufacturerCode': manufacturer, 'imageType': base+(2 if antenna=='universal' else antenna=='external'),
         'fileVersion': file_version(version), 'fileName': name, 'fileSize': len(data),
         'modelId': 'XIAO-C6-8CH', 'manufacturerName': ['DIY-XIAO'],
         'hardwareVersionMin': hardware, 'hardwareVersionMax': hardware,
         'sha512': hashlib.sha512(data).hexdigest(),
-        'url': f'https://github.com/direk/xiao-esp32-c6-8ch-zigbee-switch/releases/download/v{version}/{name}',
-        'releaseNotes': f'https://github.com/direk/xiao-esp32-c6-8ch-zigbee-switch/releases/tag/v{version}',
+        'url': f'https://github.com/direk/xiao-esp32-c6-8ch-zigbee-switch/releases/download/v{release_version or version}/{name}',
+        'releaseNotes': f'https://github.com/direk/xiao-esp32-c6-8ch-zigbee-switch/releases/tag/v{release_version or version}',
     }
 
 
@@ -61,7 +61,7 @@ if __name__ == '__main__':
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--application',type=Path,required=True)
     parser.add_argument('--version',required=True)
-    parser.add_argument('--antenna',choices=['external','internal'],required=True)
+    parser.add_argument('--antenna',choices=['external','internal','universal'],required=True)
     parser.add_argument('--output',type=Path,required=True)
     args=parser.parse_args()
     args.output.write_bytes(make_image(args.application.read_bytes(),args.version,args.antenna))

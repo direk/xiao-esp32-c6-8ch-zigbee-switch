@@ -11,6 +11,8 @@
 #define ESP_ZB_ZCL_STATUS_FAIL 1
 #define ESP_ZB_ZCL_STATUS_INVALID_VALUE 0x87
 #define ESP_LOGI(...) ((void)0)
+static struct {bool pending;} antenna;
+static int antenna_write(uint8_t v){return v<=1?ESP_ZB_ZCL_STATUS_SUCCESS:ESP_ZB_ZCL_STATUS_INVALID_VALUE;}
 static endpoint_config_t cfg,write_candidate;
 static input_router_t input_router;
 static config_write_guard_t config_write_guard;
@@ -58,5 +60,11 @@ int main(void) {
     uint8_t invert=1;write_attr(1,ATTR_PIN_INVERT,&invert,0);
     assert(cfg.pins[0].invert && cfg.channels[0].invert && cfg.channels[8].invert);
     assert(endpoint_config_valid(&cfg) && !config_write_active(&config_write_guard));
+    uint8_t external=1;previous=sdk_updates;dirty=false;
+    assert(check_value(ATTR_ANTENNA,2,&external)==ESP_ZB_ZCL_STATUS_INVALID_VALUE);
+    write_attr(1,ATTR_ANTENNA,&external,0);
+    assert(sdk_updates==previous && !dirty); // Global RF writes do not rebase 24 channels.
+    antenna.pending=true;
+    assert(check_value(ATTR_GESTURE,1,&single)==ESP_ZB_ZCL_STATUS_FAIL);
     puts("PASS: production CH1 write callbacks return through nested SDK setters, preserve candidates and accept subsequent writes");
 }

@@ -1,28 +1,78 @@
 # XIAO ESP32-C6 — 8 wejść i 24 endpointy Zigbee
 
-Wersja **2.3.1** dla Seeed Studio XIAO ESP32-C6 ze stałym zasilaniem USB i
-anteną zewnętrzną U.FL albo wewnętrzną (osobne obrazy firmware’u). Urządzenie pracuje jako router Zigbee, bez usypiania
+Wersja **2.4.0**, konwerter **0.2.1**, dla Seeed Studio XIAO ESP32-C6 ze stałym zasilaniem USB i
+anteną zewnętrzną U.FL albo wewnętrzną (jeden wspólny firmware). Urządzenie pracuje jako router Zigbee, bez usypiania
 i bez heartbeat. Każdy z 24 endpointów ma własną konfigurację, bindingi i binding_priority.
 Osiem wejść fizycznych można przypisywać do endpointów niezależnie.
 
 [Kod źródłowy](https://github.com/direk/xiao-esp32-c6-8ch-zigbee-switch).
-[Wydanie 2.3.1 — firmware, konwerter i kompletna paczka](https://github.com/direk/xiao-esp32-c6-8ch-zigbee-switch/releases/tag/v2.3.1).
-Skrypt pakujący generuje również lokalne `dist/xiao-8ch-v2.3.1.zip`.
+[Wydanie 2.4.0 — firmware, konwerter i kompletna paczka](https://github.com/direk/xiao-esp32-c6-8ch-zigbee-switch/releases/tag/v2.4.0).
+Kompletna paczka wydania: `xiao-8ch-v2.4.0.zip`; skrypt pakujący tworzy ją również w `dist/`.
 [Wydanie 1.2.0 na GitHubie](https://github.com/direk/xiao-esp32-c6-8ch-zigbee-switch/releases/tag/v1.2.0)
 jest starszą wersją czterokanałową.
 
-## Zmiany w 2.3.1
+## Antena — wspólny firmware od 2.4.0
 
-Naprawia timeout Z2M przy zmianie `input_gesture` i innych ustawień. SDK
-wywołuje write hook także podczas lokalnej synchronizacji atrybutów; wcześniej
-powodowało to ponowne wejście w zapis i rekurencję. Nowy guard obejmuje całą
-operację, nie pozwala zagnieżdżonym aktualizacjom nadpisać konfiguracji i zostaje
-zwolniony przed kolejnym zewnętrznym zapisem. Parametry, mapy i NVS nie zmieniają
-formatu. Samą poprawkę firmware’u obsługuje także konwerter **0.1.0**. Konwerter **0.1.2** dodatkowo ukrywa nieużywane pola konfiguracji endpointów.
-Obrazy `xiao-8ch-v2.3.1-{external,internal}.zigbee` mają wersję OTA
-0x02030100. Wydanie zawiera firmware dla obu anten i konwerter 0.1.2;
-po jego podmianie zrestartuj Z2M i wykonaj **Reconfigure**.
-Szczegółowe zasady numeracji żądań UART/USB `@ID` opisano poniżej.
+Świeża instalacja używa **anteny wewnętrznej**. Globalne ustawienie Z2M
+`antenna` (`internal` / `external`) jest zapisywane w NVS. Diagnostyczne
+`antenna_active` pokazuje antenę używaną od uruchomienia. Zapis zmienionej
+wartości planuje restart po 2 sekundach; radio przełącza się dopiero przy
+starcie. Jak każdy restart zeruje to bieżącą pozycję cyklu scen i sekwencję
+`on_off`, ale zachowuje ich konfigurację. Zapis tej samej wartości nie restartuje urządzenia. Po podmianie
+konwertera na 0.2.1 i aktualizacji firmware’u wykonaj restart Z2M i Reconfigure.
+Nowe atrybuty nie są obsługiwane przez stare 2.3.1.
+
+Przez **UART lub USB**, również bez sieci Zigbee, można wysłać:
+
+```text
+ANTENNA
+ANTENNA INTERNAL
+ANTENNA EXTERNAL
+@42 ANTENNA INTERNAL
+```
+
+`ANTENNA` zwraca np.:
+
+```json
+{"antenna":"internal","antenna_selected":"external","restart_pending":true}
+```
+
+`INFO` zawiera analogiczne `antenna`, `antenna_selected` i
+`antenna_restart_pending`. Udany zapis odpowiada `OK ANTENNA EXTERNAL`
+(lub INTERNAL). `ERR STORAGE` oznacza nieudany zapis, a `ERR BUSY` aktywne
+OTA/reset lub próbę innego wyboru przy zaplanowanym restarcie. Taki błąd nie
+przełącza anteny. Deduplikacja @ID obejmuje tę komendę tak jak pozostałe;
+po restarcie historia ID znika. UART/USB umożliwia odzyskanie łączności,
+jeśli wybierzesz antenę bez zasięgu. Antenę zewnętrzną podłącz przed jej wyborem.
+Nie ma automatycznego wykrywania anteny ani przełączania po utracie sieci.
+
+Wybór jest właściwością płytki: oddzielna przestrzeń NVS `xiao_rf`, klucz
+`selected`. Zachowują go OTA, RESET sieci oraz reset kanałów przez BOOT.
+Pełne erase_flash usuwa go i przywraca wewnętrzną po instalacji obrazu wspólnego.
+
+### Bezpośrednie OTA z obu wariantów 2.3.1
+
+Aktualizacja wymaga **jednego transferu, bez wersji pośredniej**:
+
+| Obecny klient | Plik OTA 2.4.0 |
+|---|---|
+| 2.3.1 wewnętrzny, imageType 0xC600 | `xiao-8ch-v2.4.0-from-internal.zigbee` |
+| 2.3.1 zewnętrzny, imageType 0xC601 | `xiao-8ch-v2.4.0-from-external.zigbee` |
+| Wspólny firmware, imageType 0xC602 | `xiao-8ch-v2.4.0.zigbee` (tylko gdy oferowana wersja jest nowsza) |
+
+**Nazwy from-internal/from-external oznaczają stary wariant, nie antenę po
+aktualizacji.** Wszystkie trzy kontenery zawierają identyczne `application.bin`
+2.4.0; różnią się nagłówkami OTA. Pierwsze uruchomienie po zwykłym 2.3.1
+wybierze **wewnętrzną**, ponieważ nie ma zapisanego ustawienia `xiao_rf`.
+Dawny wybór kompilacyjny nie jest przenoszony. Ustawienia kanałów, sieć i bindingi
+pozostają zachowane. Późniejsze restarty/OTA zachowują już wybór zapisany w 2.4.0.
+
+Po aktualizacji urządzenie reklamuje wspólny imageType 0xC602. Antenę zewnętrzną
+wybierzesz przez Z2M (`antenna=external`, konwerter 0.2.1) albo UART/USB:
+`ANTENNA EXTERNAL`. Jeśli wewnętrzna nie zapewni zasięgu do Z2M, użyj UART/USB.
+Indeks zawiera trzy wpisy tej samej wersji i sam dobiera nagłówek do starego
+klienta. Pliki 2.4.0 i konwerter 0.2.1 są dołączone do wydania.
+Szczegóły testu lokalnego: [OTA.md](docs/OTA.md).
 
 ## Podłączenie
 
@@ -246,13 +296,48 @@ a dopiero potem przypisz kolejne endpointy do `double` i `hold` tego pinu.
 Wiele endpointów może reagować na ten sam pin i gest (każdy wykonuje własną akcję).
 Rockery wymagają `legacy`; `single/double/hold` wymagają pin_mode=push.
 
+Od konwertera **0.2.1** lista `input_gesture` dla rockera zawiera wyłącznie
+`legacy`, a `switch_type` tylko `toggle` i `momentary`. Po zmianie na `push`
+wracają wszystkie gesty i typy. Zmiana wspólnego `pin_mode` odświeża opcje
+wszystkich przypisanych endpointów, także gdy ich numery nie odpowiadają pinom.
+Opcja `rocker` w `pin_mode` i aliasie `input_mode` jest niedostępna, jeśli
+przypisany endpoint używa rozpoznawanego gestu lub zaawansowanego typu.
+
+Przed zapisem gestu, trybu, typu lub źródła konwerter odczytuje bieżącą
+konfigurację z XIAO. Nie ufa samemu zapamiętanemu stanowi MQTT. Odrzuca
+sprzeczny zapis również przez MQTT, zanim wyśle go do urządzenia; komunikat
+wskazuje kanał/pin i wymagane ustawienie. Uwzględnia pozostałe endpointy
+współdzielące zmieniany pin oraz zakaz mieszania legacy z single/double/hold.
+Jeżeli urządzenie nie odpowiada lub odczyt jest niepełny, zapis jest blokowany.
+Zapisy tych ustawień są wykonywane kolejno, aby równoczesne żądania nie
+sprawdzały nieaktualnego stanu. Firmware nadal sam waliduje przyjęte ustawienia.
+
+Przykład poprawienia CH6 na D5:
+
+1. `input_gesture_ch6=legacy`.
+2. `switch_type_ch6=toggle` (lub `momentary`).
+3. `pin_mode_d5=rocker`.
+
+Jeśli D5 jest przypisany także innym endpointom, przygotuj je tak samo lub
+najpierw odłącz przez `input_source=none`. W przeciwnym razie zmiana trybu
+pinu zostanie odrzucona. Powrót do gestów rozpoznawanych zaczyna się od `push`.
+Konwerter nie przestawia automatycznie gestów ani typu działania.
+Wysyłaj te zmiany w podanej kolejności: wielopolowa wiadomość MQTT nie jest
+transakcją i nie jest automatycznie porządkowana według zależności.
+
+Po podmianie `.mjs` zrestartuj Z2M i wykonaj **Reconfigure**. Sprzeczne stare
+wartości w zapamiętanym stanie Z2M nie dowodzą, że taka konfiguracja jest
+zapisana w XIAO. Odczyty urządzenia odświeżają pola; bezpośrednio sprawdzisz
+je także przez `GET EP6` i `GET 6` na UART/USB. Ta poprawka nie wymaga
+aktualizacji firmware’u.
+
 Przykład: D1 steruje EP2/EP10/EP18. W panelu Z2M ustaw kolejno:
 
 1. `pin_mode_d1=push`, `input_gesture_ch2=single`,
    `switch_type_ch2=toggle`, `switch_actions_ch2=on_off`.
-2. EP10: `input_source_ch10=D1`, `input_gesture_ch10=double`,
+2. EP10: `input_gesture_ch10=double`, `input_source_ch10=D1`,
    `switch_type_ch10=scene_cycle`, `group_id_ch10=10`, `scene_list_ch10=0,1,3`.
-3. EP18: `input_source_ch18=D1`, `input_gesture_ch18=hold`,
+3. EP18: `input_gesture_ch18=hold`, `input_source_ch18=D1`,
    `switch_type_ch18=brightness_level` (lub brightness_level_no_onoff).
 4. Zbinduj EP2/ch2 przez genOnOff do odpowiednich lamp, EP18/ch18 przez
    genLevelCtrl do grupy. EP10 ma bezpośredni cel grupowy ustawiony przez group_id.
@@ -490,15 +575,10 @@ i `throttle: 0`. W Z2M wymagającym włączenia zewnętrznych konwerterów ustaw
 
 ## Wgranie obrazów
 
-Rozpakuj `dist/xiao-8ch-v2.3.1.zip`. Wybierz wariant odpowiadający antenie:
-
-| Antena | Aplikacja do zestawu USB (0x10000) | Czysta instalacja (0x0) |
-|---|---|---|
-| Zewnętrzna U.FL | `application-external.bin` | `firmware-factory-external.bin` |
-| Wewnętrzna | `application-internal.bin` | `firmware-factory-internal.bin` |
-
-Przykłady poniżej używają anteny zewnętrznej. Dla wewnętrznej zamień
-`external` na `internal` w nazwie pliku. W katalogu rozpakowanej paczki:
+Rozpakuj `dist/xiao-8ch-v2.4.0.zip`. `application.bin` i
+`firmware-factory.bin` są wspólne dla obu anten. Aktualizacja starego urządzenia wybierze domyślnie
+wewnętrzną; później możesz przestawić ją przez Z2M lub UART/USB.
+W katalogu rozpakowanej paczki:
 
 ```sh
 python3 -m venv .venv
@@ -512,15 +592,15 @@ pierwszej, czystej instalacji:
 
 ```sh
 python -m esptool --chip esp32c6 --port PORT erase_flash
-python -m esptool --chip esp32c6 --port PORT write_flash 0x0 firmware-factory-external.bin
+python -m esptool --chip esp32c6 --port PORT write_flash 0x0 firmware-factory.bin
 ```
 
 `erase_flash` usuwa sieć, bindingi i wszystkie ustawienia. Do migracji z 2.1.x
 i ręcznych aktualizacji USB 2.2.x użyj osobnych segmentów, zachowując NVS
-i dane Zigbee (przykład anteny zewnętrznej):
+i dane Zigbee:
 
 ```sh
-python -m esptool --chip esp32c6 --port PORT write_flash 0x0 bootloader.bin 0x8000 partition-table.bin 0x10000 application-external.bin 0x196000 ota-data-initial.bin
+python -m esptool --chip esp32c6 --port PORT write_flash 0x0 bootloader.bin 0x8000 partition-table.bin 0x10000 application.bin 0x196000 ota-data-initial.bin
 ```
 
 Model/endpointy po takiej aktualizacji odśwież w Z2M przez interview, nie reset
@@ -533,7 +613,7 @@ Sprawdź wszystkie osiem wejść, tryby gestów, niezależne bindingi do lamp i 
 regulację przy zgaszonych lampach, Stop po puszczeniu, sceny i działanie przy
 wyłączonym Z2M/koordynatorze. Sprawdź konfigurację po restarcie oraz to, że
 pozostałe kanały nie reagują na przycisk innego kanału. Po aktualizacji deskryptora
-Z2M musi widzieć osiem endpointów. Testy komputerowe nie zastępują tego sprawdzenia.
+Z2M musi widzieć 24 endpointy. Testy komputerowe nie zastępują tego sprawdzenia.
 
 OTA działa od 2.2.0. Pliki `ota/*.zigbee` i indeks są w repozytorium oraz
 w wydaniu. [Instrukcja migracji USB, konfiguracji Z2M i aktualizacji](docs/OTA.md).
@@ -611,24 +691,18 @@ instalować bibliotek Zigbee ani odtwarzać usuniętych plików. Component Manag
 pobiera `esp-zigbee-lib` i `esp-zboss-lib` **1.6.9** na podstawie
 `firmware/main/idf_component.yml` oraz `firmware/dependencies.lock`. Nie podmieniaj ich na SDK 2.x.
 
-Skrypt zawsze kompiluje **oba warianty**. Powstaną `firmware/managed_components/`
-oraz osobne katalogi `firmware/build/external/` i `firmware/build/internal/`,
-każdy z własnym `sdkconfig`. Ustawienia początkowe pochodzą z
-`sdkconfig.defaults`: router Zigbee, ESP32-C6, 4 MB flash, UART/USB i wyłączone
-logi. CMake ustawia GPIO14 dla właściwej anteny; GPIO3 pozostaje LOW.
+Skrypt kompiluje **jeden firmware** w `firmware/build/universal/`.
+Powstaną też `firmware/managed_components/` i własny sdkconfig katalogu build.
+Router Zigbee, 4 MB flash i pozostałe domyślne ustawienia pozostają bez zmian.
 
 | Plik względem `firmware/` | Zastosowanie |
 |---|---|
-| `build/external/xiao_zigbee_8ch.bin` | Aplikacja dla anteny zewnętrznej; 0x10000 |
-| `build/internal/xiao_zigbee_8ch.bin` | Aplikacja dla anteny wewnętrznej; 0x10000 |
-| `build/<wariant>/bootloader/bootloader.bin` | Bootloader; 0x0 |
-| `build/<wariant>/partition_table/partition-table.bin` | Tablica partycji; 0x8000 |
+| `build/universal/xiao_zigbee_8ch.bin` | Wspólna aplikacja, 0x10000 |
+| `build/universal/bootloader/bootloader.bin` | Bootloader, 0x0 |
+| `build/universal/partition_table/partition-table.bin` | Tablica partycji, 0x8000 |
 
-Przy kolejnych zmianach uruchom ponownie `python scripts/build_firmware.py`.
-Nie zmieniaj ręcznie kodu ani `sdkconfig`, aby przełączać antenę. Bezpośrednie
-`idf.py build` jest kompilacją pojedynczego wariantu i wymaga jawnego
-`-D XIAO_ANTENNA=external` albo `internal`; bez wyboru konfiguracja zostanie
-odrzucona. Standardowy skrypt projektu zawsze buduje oba.
+Antena nie jest opcją kompilacji: wspólna aplikacja wybiera wewnętrzną przy
+braku ustawienia, a potem stosuje zapisaną wartość z Z2M/UART/USB.
 
 ### D. Wgranie i sprawdzenie USB — osobny, opcjonalny krok
 
@@ -638,12 +712,11 @@ Sprawdź porty, będąc w aktywnym środowisku ESP-IDF:
 python -m serial.tools.list_ports -v
 ```
 
-Z głównego katalogu projektu wgraj wybrany wariant, podając prawdziwy port
-(przykład: antena zewnętrzna):
+Po zakończonej migracji lub dla nowej płytki, podaj prawdziwy port:
 
 ```sh
 cd firmware
-idf.py -B build/external -p PORT flash monitor
+idf.py -B build/universal -p PORT flash monitor
 ```
 
 Na macOS XIAO zwykle ma port `/dev/cu.usbmodem...`; na Windows np. `COM5`.
@@ -658,7 +731,7 @@ starego bootloadera podczas restartu nie podlegają LOG.
 `idf.py flash` zapisuje osobne obrazy pod ich adresami; przy niezmienionym układzie
 partycji nie kasuje ustawień ani bindingów. Jeśli poprzedni firmware używał innego
 układu partycji i potrzebna jest czysta instalacja, przed wgrywaniem wykonaj
-`idf.py -B build/external -p PORT erase-flash` — **to usuwa wszystkie ustawienia i sieć**.
+`idf.py -B build/universal -p PORT erase-flash` — **to usuwa wszystkie ustawienia i sieć**.
 
 ## Testy konwertera i logiki wejść — opcjonalnie
 
@@ -677,6 +750,7 @@ npm run test:ota
 npm run test:serial
 npm run test:transport
 npm run test:session
+npm run test:antenna
 ```
 
 Testy konwertera używają przypiętych zależności z `package-lock.json` i rzeczywistego
@@ -690,19 +764,17 @@ W aktywnym środowisku ESP-IDF, z głównego katalogu projektu uruchom:
 python scripts/package_release.py --idf-path "$IDF_PATH"
 ```
 
-Skrypt najpierw kompiluje oba warianty (również przyrostowo), a potem używa
-programu esptool zainstalowanego razem z ESP-IDF; nie wymaga
-ręcznego kopiowania obrazów. Utworzy `dist/xiao-8ch-v2.3.1.zip` w głównym
-katalogu projektu i usunie swoje pliki tymczasowe. ZIP zawiera obrazy do wgrania,
-źródła, konwerter, dokumentację, licencje i sumy kontrolne. Obok ZIP powstaną
-cztery obrazy z nazwami anten, konwerter, `manifest.json` i `SHA256SUMS` do
-publikacji w release. Powstaną także dwa pliki `.zigbee`, `ota-index.json`
-i trzy wspólne segmenty do migracji USB. Manifest opisuje antenę, identyfikatory
-OTA, adresy i sumy kontrolne. Opcja `--sync-repository-ota` zapisuje pliki OTA
-i indeks także w śledzonym katalogu `ota/`.
-Brak kompilacji któregokolwiek wariantu przerywa pakowanie. GitHub Actions
-wykonuje ten sam proces dla main, pull requestów i tagów; artefakt
-`xiao-both-antennas` zawiera oba warianty.
+Skrypt buduje wspólny obraz i tworzy `dist/xiao-8ch-v2.4.0.zip`,
+`application.bin`, `firmware-factory.bin`, `xiao-8ch-v2.4.0.zigbee`, konwerter,
+manifest, indeksy i sumy kontrolne. ZIP zawiera również źródła, dokumentację
+oraz licencje. Powstaną też dwa kontenery zgodności `*-from-internal.zigbee`
+i `*-from-external.zigbee` do bezpośredniego OTA ze starych wariantów 2.3.1.
+Wszystkie trzy pliki OTA zawierają tę samą aplikację 2.4.0, bez wersji pośrednich.
+Opcja `--sync-repository-ota` zapisuje wygenerowany indeks i obrazy także do
+`ota/`; nie oznacza publikacji. Lokalne indeksy używają nazw plików, natomiast
+indeks wydania zawiera przyszłe adresy GitHub, niedostępne przed publikacją.
+GitHub Actions sprawdza wspólną aplikację i trzy kontenery OTA; artefakt nazywa się
+`xiao-universal-and-direct-ota`.
 
 Po zakończeniu pracy można ponownie usunąć wygenerowane `firmware/build/`,
 `firmware/managed_components/`, `firmware/sdkconfig`, `firmware/sdkconfig.old`

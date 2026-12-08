@@ -1,4 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
-set(PROJECT_VER "2.3.1")
-project(xiao_zigbee_8ch VERSION 2.3.1)
+if(NOT DEFINED PROJECT_VER)
+    set(PROJECT_VER "2.4.0")
+endif()
+project(xiao_zigbee_8ch VERSION ${PROJECT_VER})

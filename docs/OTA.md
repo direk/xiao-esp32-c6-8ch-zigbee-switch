@@ -1,77 +1,81 @@
-# Aktualizacje Zigbee OTA — od 2.2.0
+# Zigbee OTA — wspólny firmware 2.4.0
 
-XIAO udostępnia standardowy klaster OTA Upgrade 0x0019 jako klient na endpoint 1.
-Zigbee2MQTT jest serwerem aktualizacji. Zasilanie pozostaje stałe; GPIO, kanały,
-binding priority i naprawa bindingów z 2.1.3 działają tak jak wcześniej.
+Wydanie **2.4.0** zawiera jeden firmware i kontenery do bezpośredniej
+aktualizacji obu wariantów 2.3.1. Pliki są załącznikami wydania na GitHubie;
+publiczny indeks OTA dobiera odpowiedni nagłówek według imageType klienta.
 
-## Pierwsza instalacja klienta OTA
+## Jeden obraz, ustawienie anteny na urządzeniu
 
-Firmware 2.1.x nie ma klienta OTA. Pierwsze przejście na 2.2.0 wymaga USB oraz
-nowego bootloadera, tablicy partycji i danych wyboru slotu, a nie samej aplikacji.
-Rozpakuj paczkę wydania, zainstaluj esptool według README i wykonaj kopię pamięci:
+`xiao-8ch-v2.4.0.zigbee` zawiera wspólną aplikację dla anteny wewnętrznej
+oraz zewnętrznej. O wyborze decyduje NVS `xiao_rf/selected`, nie nazwa obrazu.
+Przy braku ustawienia wspólny firmware wybiera i zapisuje wewnętrzną.
+Opcja Z2M `antenna` oraz komendy UART/USB `ANTENNA INTERNAL` i
+`ANTENNA EXTERNAL` zapisują wybór i planują restart po 2 s. Zmiana anteny
+nie zmienia imageType i nie wymaga innej binarki. Podczas OTA wybór anteny
+jest blokowany; po zaplanowaniu restartu nie rozpoczyna się nowy transfer OTA.
 
-```sh
-python -m esptool --chip esp32c6 --port PORT read_flash 0x0 0x400000 xiao-backup.bin
-```
+## Bezpośrednie OTA z obu wariantów 2.3.1
 
-Kopia zawiera także prywatne dane sieci; przechowuj ją lokalnie. Następnie,
-przy antenie wewnętrznej:
+Każdy stary klient sprawdza imageType, dlatego udostępniamy kontenery
+zgodności z jego dotychczasowym typem. **Wszystkie zawierają tę samą aplikację
+2.4.0**; nie ma mostu, drugiego transferu ani zachowania starego wyboru anteny.
 
-```sh
-python -m esptool --chip esp32c6 --port PORT write_flash 0x0 bootloader.bin 0x8000 partition-table.bin 0x10000 application-internal.bin 0x196000 ota-data-initial.bin
-```
-
-Dla anteny zewnętrznej zamień aplikację na `application-external.bin`.
-**Nie wykonuj erase_flash.** Zapisywane segmenty nie obejmują NVS i danych
-Zigbee. Sieć, bindingi i ustawienia zachowują dotychczasowe adresy. Obrazy
-`firmware-factory-*.bin` są do czystej instalacji, nie do zachowującej dane migracji.
-Gdy płytka zostanie w trybie programowania, naciśnij sam RESET, bez BOOT.
-
-Przy przyszłej aktualizacji przez USB również użyj całego powyższego zestawu:
-wybiera on slot ota_0. Sam zapis aplikacji pod 0x10000 nie wystarczy, jeśli
-urządzenie uruchamia aktualnie slot ota_1.
-
-| Partycja | Adres | Rozmiar |
+| Klient przed aktualizacją | Kontener | Typ w nagłówku OTA |
 |---|---|---|
-| NVS — bez zmian | 0x9000 | 24 KB |
-| ota_0 — dawny adres aplikacji | 0x10000 | 1536 KB |
-| zb_storage — bez zmian | 0x190000 | 16 KB |
-| zb_fct — bez zmian | 0x194000 | 4 KB |
-| otadata | 0x196000 | 8 KB |
-| ota_1 | 0x1a0000 | 1536 KB |
+| 2.3.1 wewnętrzny | `xiao-8ch-v2.4.0-from-internal.zigbee` | 0xC600 |
+| 2.3.1 zewnętrzny | `xiao-8ch-v2.4.0-from-external.zigbee` | 0xC601 |
+| Wspólny firmware | `xiao-8ch-v2.4.0.zigbee` | 0xC602 |
 
-OTA zapisuje nieaktywny slot; nie zmienia bootloadera ani tablicy partycji.
-Przyszła zmiana układu pamięci nadal będzie wymagała migracji USB.
+Nazwy from-internal/from-external opisują **klienta przed aktualizacją**,
+a nie antenę wybraną po niej. Wersja we wszystkich plikach to **0x02040000**.
+Po starcie aplikacja ma wersję 2.4.0 i reklamuje uniwersalny imageType C602.
+Zwykły 2.3.1 nie ma zapisanego ustawienia anteny, więc po aktualizacji
+urządzenie wybierze **wewnętrzną**, niezależnie od starego wariantu.
+Sieć, bindingi i ustawienia kanałów nie są kasowane. Jeśli wewnętrzna nie
+zapewni zasięgu, wybierz zewnętrzną lokalnie przez UART/USB: `ANTENNA EXTERNAL`.
+Przy dalszych restartach i aktualizacjach stosowany jest już zapisany wybór 2.4.0.
 
-## Konwerter i interview w Z2M
+Po aktualizacji podmień konwerter na **0.2.1**, zrestartuj Z2M i wykonaj
+**Reconfigure**. Stary 2.3.1 nie obsługuje nowych atrybutów anteny. Dla 2.3.x
+endpointy 1–24 i klaster klienta OTA na EP1 pozostają bez zmian, więc nie trzeba
+usuwać urządzenia ani ponownie go parować. Już zainstalowana wersja 2.4.0
+nie przyjmie ponownie 2.4.0 — klient akceptuje tylko nowszą wersję.
 
-1. Podmień `xiao-c6-8ch.mjs` na rewizję 0.0.9 z tego wydania i zrestartuj Z2M.
-2. Dla istniejącego urządzenia wykonaj **ponowny interview**, aby Z2M odkrył
-   klaster genOta na endpoint 1. Samo Reconfigure nie odświeża listy klastrów.
-3. Wykonaj konfigurację urządzenia i otwórz zakładkę OTA.
+## Lokalny test bez publikacji
 
-Konwerter zweryfikowano z zigbee-herdsman-converters 26.135.0 i zawartą w nim
-biblioteką zigbee-herdsman. Ustawienie `ota` w definicji włącza serwer aktualizacji
-Z2M; indeks nie jest automatycznie dodawany do centralnego repo Koenkk/zigbee-OTA.
+Zbuduj i spakuj obrazy:
+
+```sh
+python scripts/package_release.py --idf-path "$IDF_PATH" --sync-repository-ota
+```
+
+W `dist/` znajdziesz wszystkie trzy pliki z tabeli. Dla klienta 2.3.1 wybierz
+w Z2M właściwy `*-from-internal.zigbee` lub `*-from-external.zigbee` i uruchom
+**jedną aktualizację**. Nie wskazuj mu kontenera C602, bo stary klient go odrzuci.
+Sam plik `.bin` nie jest aktualizacją Zigbee.
+
+Możesz też użyć `dist/ota-index-local.json`: wpisy zawierają nazwy plików
+zamiast przyszłych adresów GitHuba. Umieść wszystkie trzy obrazy w katalogu
+rozwiązywanym przez Twoją konfigurację Z2M i wskaż ten indeks. Ścieżki dotyczą
+maszyny/kontenera, na którym działa Z2M. Wszystkie wpisy oferują 2.4.0;
+imageType dobiera tylko nagłówek. Po przejściu na wspólny firmware dalsze
+aktualizacje korzystają z typu C602, niezależnie od wybranej anteny.
 
 ## Indeks aktualizacji
 
-W configuration.yaml Z2M dodaj (łącząc z istniejącą sekcją ota):
+Docelowa konfiguracja pozostaje taka sama:
 
 ```yaml
 ota:
   zigbee_ota_override_index_location: https://raw.githubusercontent.com/direk/xiao-esp32-c6-8ch-zigbee-switch/main/ota/index.json
 ```
 
-Jeśli używasz już własnego indeksu, połącz jego wpisy z naszym indeksem.
-Po zmianie zrestartuj Z2M. Indeks ma dwie pozycje, osobną dla każdej anteny.
-Pliki `.zigbee` są w katalogu `ota/` repozytorium i jako załączniki release;
-indeks wskazuje wersjonowane załączniki release. Zawiera SHA512, identyfikatory,
-wersję i ograniczenie sprzętowe. Możesz też pobrać `ota-index.json` i używać go
-jako własnego lokalnego indeksu.
+Indeks wydania zawiera trzy kontenery tej samej wersji 2.4.0. Z2M dobiera
+właściwy po imageType klienta. Jeśli masz własny indeks, połącz wpisy;
+po zmianie konfiguracji zrestartuj Z2M. Przy przygotowywaniu przyszłych wydań
+najpierw opublikuj załączniki, a następnie zaktualizuj indeks na głównej gałęzi.
 
-W panelu OTA sprawdź dostępność, a potem uruchom aktualizację. Możliwe są też
-żądania MQTT, np.:
+Standardowe żądania MQTT:
 
 ```text
 zigbee2mqtt/bridge/request/device/ota_update/check
@@ -81,118 +85,68 @@ zigbee2mqtt/bridge/request/device/ota_update/update
 {"id":"nazwa_xiao"}
 ```
 
-Do jednorazowego testu możesz wskazać własny plik `.zigbee` w interfejsie Z2M
-albo przekazać `url` pliku w żądaniu update. Wybierz plik odpowiadający antenie.
-Nie wgrywaj pliku `.bin` jako aktualizacji Zigbee.
+## USB: pierwsza instalacja lub starszy firmware 2.1.x
 
-## Identyfikacja i wersje
+2.1.x nie ma OTA; wymaga bootloadera, nowej tablicy partycji, aplikacji i danych
+wyboru slotu. Zrób lokalną kopię całej pamięci (zawiera prywatne dane sieci):
 
-| Parametr | Wewnętrzna | Zewnętrzna |
+```sh
+python -m esptool --chip esp32c6 --port PORT read_flash 0x0 0x400000 xiao-backup.bin
+```
+
+Do bezpośredniej instalacji USB użyj wspólnej aplikacji:
+
+```sh
+python -m esptool --chip esp32c6 --port PORT write_flash 0x0 bootloader.bin 0x8000 partition-table.bin 0x10000 application.bin 0x196000 ota-data-initial.bin
+```
+
+Na starym urządzeniu bez ustawienia anteny aplikacja wybierze wewnętrzną.
+Potem możesz zmienić ją przez UART/USB/Z2M. Zachowany wybór zapisany już
+przez nowy firmware ma pierwszeństwo przy kolejnych restartach/aktualizacjach.
+
+**Nie wykonuj erase_flash na skonfigurowanym urządzeniu.** Osobne segmenty
+nie nadpisują NVS i danych Zigbee. `firmware-factory.bin` jest do czystej
+instalacji; nie używaj go do zachowującej dane migracji. Zestaw USB wybiera
+slot ota_0; sam zapis aplikacji pod 0x10000 nie wystarczy, gdy aktywny jest ota_1.
+Po wgrywaniu w trybie BOOT naciśnij sam RESET, jeśli program nie ruszył.
+
+| Partycja | Adres | Rozmiar |
 |---|---|---|
-| Manufacturer code | 0x131B | 0x131B |
-| Image type | 0xC600 | 0xC601 |
-| Hardware version | 1 | 1 |
-| Wersja 2.2.0 | 0x02020000 | 0x02020000 |
+| NVS | 0x9000 | 24 KB |
+| ota_0 | 0x10000 | 1536 KB |
+| zb_storage | 0x190000 | 16 KB |
+| zb_fct | 0x194000 | 4 KB |
+| otadata | 0x196000 | 8 KB |
+| ota_1 | 0x1a0000 | 1536 KB |
 
-Wersję pliku kodujemy jako major.minor.patch.0: 2.2.1 to 0x02020100.
-Firmware akceptuje wyłącznie nowszy obraz zgodnego producenta, typu i sprzętu.
-Nie obsługuje downgrade ani wymiany obrazu na przeciwny wariant anteny przez
-OTA. Aby zmienić antenę, użyj odpowiedniego zestawu USB.
+## Tożsamość OTA i zabezpieczenia
 
-Testowy firmware USB 2.2.0-rc1 reklamuje 0x0201FFFF, dzięki czemu można
-przetestować aktualizację do produkcyjnego pliku 2.2.0. Zwykłe urządzenie z
-zainstalowanym 2.2.0 poprawnie pokaże brak aktualizacji przy pliku 2.2.0.
+Producent **0x131B**, hardware version **1**, uniwersalny imageType **0xC602**.
+Firmware akceptuje tylko nowszą wersję zgodnego producenta/typu/sprzętu;
+nie obsługuje downgrade. Wersja kodowana jest major.minor.patch.0.
+Kontenery zgodności C600/C601 zawierają dokładnie ten sam payload 2.4.0 co
+kontener C602. Ich stare typy są wyłącznie sposobem dostarczenia aplikacji do
+starych klientów; po uruchomieniu aplikacja korzysta już z C602.
 
-## Walidacja i zachowanie podczas aktualizacji
+OTA zapisuje nieaktywny slot bez zmiany bootloadera i partycji. ESP-IDF
+sprawdza integralność aplikacji, a klient dodatkowo jej project_name i wersję.
+Niekompletne obrazy, dodatkowe bajty i nieobsługiwane elementy są odrzucane.
+Przerwanie transferu nie wybiera niedokończonego obrazu; bezczynność przez trzy
+minuty przerywa zapis. Przed restartem zapisuje się konfiguracja i wysyłane są
+Stop dla aktywnej regulacji. Transfer może trwać kilkadziesiąt minut;
+przyciski działają podczas pobierania, podczas restartu występuje przerwa.
 
-- Strumień obsługuje nagłówek elementu rozdzielony między bloki; nie wymaga
-  konkretnej wielkości pierwszego bloku. Niepełne obrazy, dodatkowe bajty,
-  nieobsługiwane elementy i przekroczenie rozmiaru slotu są odrzucane.
-- Przed zmianą slotu ESP-IDF sprawdza obraz aplikacji i jego sumę kontrolną.
-  Dodatkowo weryfikowane są project_name i zgodność wersji aplikacji z OTA.
-- Przerwanie transferu nie wybiera niedokończonego obrazu. Bezczynność przez
-  trzy minuty przerywa lokalny zapis. Można ponowić aktualizację.
-- Po poprawnym transferze zapisywane są ustawienia wejść i wysyłane Stop dla
-  aktywnej regulacji. Restart następuje po krótkiej zwłoce.
-- Bootloader ma rollback. Nowa aplikacja potwierdza rozruch po 10 sekundach
-  działania lokalnej pętli Zigbee; brak dostępności koordynatora nie blokuje
-  potwierdzenia. Nie jest to test całej sieci ani gwarancja poprawności wszystkich
-  funkcji firmware’u. Awaria przed potwierdzeniem pozwala wrócić do poprzedniego slotu.
-- Aktualizacja może trwać kilkadziesiąt minut. Przyciski i bindingi nadal działają
-  w trakcie pobierania; podczas restartu występuje krótka przerwa.
+Bootloader ma rollback. Aplikacja potwierdza rozruch po 10 sekundach działania
+lokalnej pętli Zigbee, także bez dostępnego koordynatora. Nie jest to pełny test
+łączności radiowej ani funkcji; awaria przed potwierdzeniem pozwala wrócić do
+poprzedniego slotu. Wybór anteny pozostaje zapisany przy rollbacku.
 
-INFO przez USB/UART pokazuje `antenna` i obiekt `ota`: enabled, identyfikatory,
-file_version, bieżący slot, stan i liczbę bajtów received/total. Domyślnie logi
-pozostają wyłączone. Postęp możesz śledzić w Z2M albo włączyć LOG 1 na jednym porcie.
-Pełny transfer radiowy jest osobnym testem sprzętowym; jego aktualny wynik podaje
-[VALIDATION.md](VALIDATION.md).
-
-## Budowanie i publikacja
-
-`python scripts/package_release.py --idf-path "$IDF_PATH"` buduje obie anteny,
-obrazy USB, pliki `.zigbee` i indeks. `--sync-repository-ota` aktualizuje także
-śledzone pliki w `ota/`; przed tagiem i release należy je dodać do commita.
-Zmiana sdkconfig.defaults automatycznie regeneruje sdkconfig w katalogach build,
-żeby stara konfiguracja 2.1.x nie wyłączyła rollbacku. Nie przechowuj własnych
-zmian konfiguracji kompilacji wyłącznie w wygenerowanym sdkconfig.
+`INFO` przez USB/UART pokazuje wersję, protokół 4, antenę aktywną/zapisaną,
+restart_pending oraz stan, slot i postęp OTA. `LOG 1` włącza logi danego portu;
+domyślnie są wyłączone. Jeśli po wyborze anteny zniknie zasięg, użyj lokalnie
+`ANTENNA INTERNAL` albo podłącz właściwą antenę zewnętrzną. RESET sieci i BOOT
+nie kasują ustawienia anteny; pełne erase_flash je usuwa.
 
 Źródła: [Z2M OTA](https://www.zigbee2mqtt.io/guide/usage/ota_updates.html),
-[klient OTA SDK 1.x](https://github.com/espressif/esp-zigbee-sdk/tree/release/v1.0/examples/esp_zigbee_ota/ota_client),
+[klient SDK 1.x](https://github.com/espressif/esp-zigbee-sdk/tree/release/v1.0/examples/esp_zigbee_ota/ota_client),
 [ESP-IDF OTA](https://docs.espressif.com/projects/esp-idf/en/v5.4.2/esp32c6/api-reference/system/ota.html).
-
-
-## Lokalny test bez publikacji
-
-Wersja 2.3.0 jest dostępna w wydaniu na GitHubie. Publiczny indeks
-`ota/index.json` zawiera obrazy dla obu anten, dobierane po imageType.
-Poniższa procedura pozwala także użyć własnych lokalnych plików zamiast
-publicznego indeksu. Nie wymaga modyfikowania firmware’u ani jego wersji.
-
-1. Do samego OTA wystarczy dotychczasowy konwerter obsługujący OTA (0.0.7+).
-   Konwerter 0.1.0 wymaga nowego firmware’u 2.3.0 do pełnego Reconfigure.
-2. W zakładce OTA wskaż własny plik zgodny z anteną:
-   `dist/xiao-8ch-v2.3.0-external.zigbee` albo
-   `dist/xiao-8ch-v2.3.0-internal.zigbee`.
-3. Jeśli korzystasz z lokalnego indeksu, skopiuj oba obrazy i
-   `dist/ota-index-local.json` do katalogu danych Z2M. Wskaż ten indeks przez
-   `ota.zigbee_ota_override_index_location`. Indeks używa lokalnych nazw plików;
-   zachowaj ich nazwy. Po teście przywróć wcześniejsze ustawienie indeksu.
-4. Po aktualizacji sprawdź wersję 2.3.0, podmień konwerter na lokalny
-   `dist/xiao-c6-8ch.mjs` (0.1.0) i zrestartuj Z2M. Wykonaj Interview oraz
-   Reconfigure, aby wykryć **24 endpointy** i odczytać ich konfigurację.
-5. Dla testowanego kanału ustaw push, group_id, scene_list=`0,1,3`,
-   switch_type=scene_cycle. Sprawdź 0→1→3→0, restart, osobny drugi kanał
-   oraz zachowanie bez Z2M. Sceny muszą istnieć w lampach wybranej grupy.
-
-Wersja OTA wynosi 0x02030000, jest nowsza od 2.2.0. Pliki `.bin` służą
-wyłącznie do programowania przez USB; do Zigbee używaj `.zigbee`.
-
-Dodatkowy test 2.3.0: w Z2M użyj `identify`, sprawdź GPIO15 i automatyczne
-zgaszenie LED. Odczytaj number_of_resets/reset_reason/uptime, zrestartuj XIAO
-i sprawdź wzrost trwałego licznika. Sprawdzenie migania i diagnostyki na żywym
-urządzeniu jest zadaniem testera; nie zostało wykonane przez USB.
-
-
-Test 2.3.0: po Interview sprawdź listę EP1..EP24. Przed przypisaniem kolejnych
-endpointów do fizycznego pinu zmień jego stary endpoint z legacy na single
-(oraz pin_mode na push). Przykład D1: EP2=single/on_off, EP10=double/scene_cycle,
-EP18=hold/brightness_level. Wykonaj bindingi dla właściwych endpointów i klastrów.
-Zweryfikuj rozdzielenie klik/dwuklik/hold, Stop, niezależny binding priority,
-CLICK EP24/GET EP24/STATUS EP24 przez UART i USB, RELEASE ALL oraz zapis po
-restarcie. Nowe EP mają source=none po migracji. Dotychczasowe EP1..8 zachowują
-bindingi i konfigurację. Tabela ma 96 miejsc; nie są to 96 miejsca per endpoint.
-Nie przełączaj anteny przez OTA; dobór imageType działa tak jak w 2.2.x.
-
-
-## Wydanie 2.3.1 — poprawka timeoutu zapisu ustawień
-
-Pliki w wydaniu: `xiao-8ch-v2.3.1-external.zigbee` oraz
-`xiao-8ch-v2.3.1-internal.zigbee`. Publiczny `ota/index.json` zawiera oba
-warianty; Z2M wybiera zgodny imageType. OTA fileVersion=0x02030100.
-Dołączony konwerter 0.1.2 ukrywa nieużywane pola konfiguracji — po podmianie
-zrestartuj Z2M i wykonaj Reconfigure. Nie zmienia się
-schema endpointów ani NVS; nie trzeba usuwać urządzenia ani bindingów.
-Po aktualizacji odczytaj input_source/pin_mode i zapisz input_gesture:
-legacy→single, następnie zmień kolejne ustawienie, sprawdzając brak timeoutu,
-stabilność programu i zachowanie wartości po restarcie. Reguły współdzielenia
-pinów (push dla gestów, zakaz mieszania legacy/decoded) nadal obowiązują.

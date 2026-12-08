@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include "serial_input.h"
-#define SERIAL_PROTOCOL_VERSION 3
+#define SERIAL_PROTOCOL_VERSION 4
 #define SERIAL_DEDUP_DEPTH 16
 
 typedef struct {
@@ -11,7 +11,9 @@ typedef struct {
 } serial_uart_stats_t;
 typedef struct {
     const char *firmware_version;
-    const char *antenna, *ota_state, *ota_slot;
+    const char *antenna, *antenna_selected, *ota_state, *ota_slot;
+    bool antenna_restart_pending;
+    const char *(*set_antenna)(void *,uint8_t);
     bool ota_enabled;
     uint16_t ota_manufacturer, ota_image_type;
     uint32_t ota_file_version, ota_received, ota_total;

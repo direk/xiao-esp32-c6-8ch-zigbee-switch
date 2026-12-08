@@ -1,4 +1,4 @@
-# XIAO-C6-8CH firmware 2.3.1 / serial protocol 3
+# XIAO-C6-8CH firmware 2.4.0 / serial protocol 4
 
 24 endpoints (1–24), eight physical inputs, profile 0x0104, manufacturer DIY-XIAO, model XIAO-C6-8CH.
 Every endpoint advertises outgoing On/Off (0x0006), Level Control (0x0008),
@@ -317,3 +317,50 @@ No reporting/routing/persistence code runs a second time for local alias writes.
 Config3 and all wire attributes remain compatible. Converter 0.1.2 additionally
 filters the exposed configuration fields by endpoint mode/type; this does not
 change wire attributes or stored values.
+
+## Runtime antenna selection — 2.4.0 / serial protocol 4
+
+Universal firmware advertises imageType 0xC602 regardless of selected antenna.
+Global EP1 xiaoControl attributes: antenna 0x0033 uint8 RW (0 internal, 1 external)
+and antennaActive 0x0034 uint8 RO. Other endpoints reject antenna writes.
+Selection is persisted immediately in separate NVS namespace xiao_rf, key selected,
+before acknowledging the write. A changed value schedules reboot after 2000 ms;
+radio selection is applied before starting Zigbee on boot. Writing the same value
+is idempotent and does not restart. A storage error does not change the active or
+requested value; OTA activity/network reset and conflicting pending changes reject writes.
+Pending antenna reboot blocks new OTA and input actions. Holds receive Stop and
+configuration is saved before the final 250 ms restart grace period.
+
+ANTENNA reads {antenna, antenna_selected, restart_pending}; ANTENNA INTERNAL or
+ANTENNA EXTERNAL sets the global value on either serial transport without Zigbee
+readiness. Lowercase parameter values are accepted too; the command is uppercase.
+Replies: OK ANTENNA INTERNAL/EXTERNAL, ERR STORAGE, ERR BUSY, ERR ANTENNA.
+@ID works with these commands, including cached replies/errors. INFO includes
+antenna (active), antenna_selected and antenna_restart_pending. Legacy commands
+and all endpoint addressing remain compatible; INFO now reports protocol 4.
+
+Universal default is internal. Direct OTA from 2.3.1 uses three envelopes
+of the same version 2.4.0: legacy C600/C601 and universal C602. All carry a
+byte-identical application.bin. The old imageType is checked only by the old
+client accepting its matching envelope; after reboot the application advertises
+C602. There is no bridge version or preservation of the old compile-time antenna.
+Without xiao_rf/selected (normal 2.3.1), first boot selects and saves internal.
+A runtime setting already saved by 2.4.0 is retained on subsequent updates.
+Network RESET, BOOT channel reset and subsequent OTA preserve xiao_rf. Full flash
+erase removes it. No hardware antenna autodetection or radio-loss fallback.
+
+
+## Converter 0.2.1 — rocker configuration guards (firmware/wire unchanged)
+
+Dynamic input_gesture values are [legacy] for rocker, and switch_type is limited
+to toggle/momentary. Push restores all gesture/type options. Physical pinMode
+is canonical for assigned endpoints; virtual endpoints use their own inputMode.
+Selecting rocker is offered only if the known assignments use legacy and basic
+types. Unknown cached data is not used to approve a write: changing input_source,
+input_gesture, input_mode, switch_type or pin_mode first reads routing attributes
+and the assigned physical pin modes from the device. Missing/failed reads reject
+the write. Validation checks the changed endpoint and affected pin assignments,
+including mixed legacy/decoded mappings and shared pin aliases. Device writes
+remain subject to firmware validation. Routing writes are serialized per device.
+No automatic gesture/type edits or multi-property transaction/reordering is used.
+After replacing the converter, restart Z2M and Reconfigure to refresh cached state.
